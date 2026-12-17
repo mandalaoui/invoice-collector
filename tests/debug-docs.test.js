@@ -177,7 +177,7 @@ test('debug docs: per-field before and after', () => {
       buyer_name_ok: false
     },
     'file5 receipt pages 4-5': {
-      vendor_name: 'Omer Mandalaoui',
+      vendor_name: 'סטודיו מרחב לדוגמה',
       doc_type: 'receipt',
       doc_number: 'REC-2001',
       amount_before_vat: null,

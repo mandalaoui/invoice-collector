@@ -27,11 +27,13 @@ Check longest match first.
 
 ## Date
 - Patterns: `DD/MM/YYYY`, `DD.MM.YYYY`, `DD-MM-YY`, `YYYY-MM-DD`. Israeli order = day first.
+- English month names too: `Nov 02, 2026`, `November 2, 2026`, `2 Nov 2026`. Stored as `DD/MM/YYYY`. They are never read as amounts.
+- With no date keyword, use the first date in the target month on any line (a line may hold several, e.g. a renewal date and a billing period).
 - Prefer near `תאריך`, `תאריך הפקה`, `Date`, `Invoice date`. Must fall in or near the target month.
 
 ## Document number
-- Near `מס' חשבונית`, `חשבונית מס מספר`, `מספר מסמך`, `מס' מסמך`, `קבלה מספר`, `Invoice #`, `Invoice No`, `הצעת מחיר`, `מספר`, `Quote`.
-- A document number is digits, or letters, digits, and dashes (`10482`, `INV-44190`, `Q-17`).
+- Near `מס' חשבונית`, `חשבונית מס מספר`, `מספר מסמך`, `מס' מסמך`, `קבלה מספר`, `Invoice #`, `Invoice No`, `Invoice reference`, `Invoice number`, `Receipt number`, `הצעת מחיר`, `מספר`, `Quote`.
+- A document number is digits, or letters, digits, and dashes (`10482`, `INV-44190`, `Q-17`, `A7E7515791`).
 
 ## Vendor ID
 - `ח.פ`, `ע.מ`, `עוסק מורשה`, `ח"פ` followed by 9 digits. Exclude the company's own ID (from Settings).
@@ -42,7 +44,9 @@ Check longest match first.
 ## Vendor name
 1. Vendor whitelist by sender email/domain (Settings).
 2. Else first strong line at top of doc.
-3. Else sender display name.
+3. Else, in a file with several documents, the vendor found on another document in the same file.
+4. Else sender display name.
+- A document word at the end of the vendor line is dropped: `Acme LLC Invoice` → `Acme LLC`.
 
 ## Confidence (simple scoring)
 +0.25 total found, +0.2 date in month, +0.15 doc_number, +0.15 vendor_id, +0.15 VAT check passes, +0.1 known vendor.

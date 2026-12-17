@@ -1,5 +1,5 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '3';
+var EXTRACT_VERSION = '4';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -139,8 +139,58 @@ function findDocType_(text, config) {
   return findDocTypeHit_(text, config).value;
 }
 
+var ENGLISH_MONTH_ =
+  '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
+var ENGLISH_MDY_ = '\\b' + ENGLISH_MONTH_ + '\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b';
+var ENGLISH_DMY_ = '\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+' + ENGLISH_MONTH_ + ',?\\s+(\\d{4})\\b';
+var ENGLISH_MONTHS_ = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+function pad2_(value) {
+  return (Number(value) < 10 ? '0' : '') + Number(value);
+}
+
+/** "Nov 02, 2026" or "2 November 2026" → {index, token: "02/11/2026"}. */
+function englishDate_(line) {
+  var text = String(line || '');
+  var best = null;
+  var mdy = new RegExp(ENGLISH_MDY_, 'i').exec(text);
+  if (mdy) best = { index: mdy.index, month: mdy[1], day: mdy[2], year: mdy[3] };
+  var dmy = new RegExp(ENGLISH_DMY_, 'i').exec(text);
+  if (dmy && (!best || dmy.index < best.index)) best = { index: dmy.index, month: dmy[2], day: dmy[1], year: dmy[3] };
+  if (!best) return null;
+  var month = ENGLISH_MONTHS_.indexOf(best.month.toLowerCase().slice(0, 3)) + 1;
+  var day = Number(best.day);
+  if (!month || day < 1 || day > 31) return null;
+  return { index: best.index, token: pad2_(day) + '/' + pad2_(month) + '/' + best.year };
+}
+
+/** Every date on the line, in order. "Renews Dec 02, 2026 … period Nov 02, 2026" gives both. */
+function dateTokens_(line) {
+  var found = [];
+  var text = String(line || '');
+  var numeric = /(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})/g;
+  var match;
+  while ((match = numeric.exec(text))) found.push({ index: match.index, token: match[1] });
+  [ENGLISH_MDY_, ENGLISH_DMY_].forEach(function (source) {
+    var pattern = new RegExp(source, 'gi');
+    var hit;
+    while ((hit = pattern.exec(text))) {
+      var english = englishDate_(hit[0]);
+      if (english) found.push({ index: hit.index, token: english.token });
+    }
+  });
+  found.sort(function (a, b) {
+    return a.index - b.index;
+  });
+  return found.map(function (item) {
+    return item.token;
+  });
+}
+
 function dateToken_(line) {
   var match = /(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})/.exec(line || '');
+  var english = englishDate_(line);
+  if (english && (!match || english.index < match.index)) return english.token;
   return match ? match[1] : '';
 }
 
@@ -160,7 +210,11 @@ function inCollectMonth_(token, month) {
 }
 
 function stripDates_(line) {
-  return String(line || '').replace(/\d{4}-\d{2}-\d{2}/g, ' ').replace(/\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/g, ' ');
+  return String(line || '')
+    .replace(new RegExp(ENGLISH_MDY_, 'gi'), ' ')
+    .replace(new RegExp(ENGLISH_DMY_, 'gi'), ' ')
+    .replace(/\d{4}-\d{2}-\d{2}/g, ' ')
+    .replace(/\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/g, ' ');
 }
 
 function parseAmounts_(line) {
@@ -352,10 +406,10 @@ function withoutMoney_(line) {
     .replace(/-?\d+\.\d+/g, ' ');
 }
 
-/** Q-17, INV-44190. Amounts and 9-digit ids do not match. */
+/** Q-17, INV-44190, A7E7515791. Amounts and 9-digit ids do not match. */
 function letterDocToken_(line) {
   var cleaned = withoutMoney_(stripDates_(line)).replace(/[–—−‐‑]/g, '-');
-  var forward = /(?:^|[^A-Za-z0-9])([A-Z]+-?\d+)/i.exec(cleaned);
+  var forward = /(?:^|[^A-Za-z0-9])([A-Z]+-?\d[A-Z0-9]*)(?![A-Za-z0-9])/i.exec(cleaned);
   if (forward) return forward[1];
   var reversed = /(?:^|[^A-Za-z0-9])-?(\d+)-?([A-Z]+)(?![A-Za-z0-9])/i.exec(cleaned);
   if (reversed) return reversed[2].toUpperCase() + '-' + reversed[1];
@@ -388,6 +442,9 @@ function findDocNumberHit_(lines, config) {
   var keywords = (config.keywords_doc_number || []).slice();
   keywords.push('קבלה מספר');
   keywords.push("מס' מסמך");
+  keywords.push('Invoice reference');
+  keywords.push('Invoice number');
+  keywords.push('Receipt number');
   keywords.push('הצעת מחיר');
   keywords.push('Quote');
   keywords.push('מספר');
@@ -476,9 +533,11 @@ function findDateHit_(lines, config) {
     if (token) return { value: token, keyword: keyword, line: line };
   }
   for (var i = 0; i < lines.length; i++) {
-    var fallback = dateToken_(lines[i]);
-    if (fallback && inCollectMonth_(fallback, config.month)) {
-      return { value: fallback, keyword: 'month fallback', line: lines[i] };
+    var tokens = dateTokens_(lines[i]);
+    for (var t = 0; t < tokens.length; t++) {
+      if (inCollectMonth_(tokens[t], config.month)) {
+        return { value: tokens[t], keyword: 'month fallback', line: lines[i] };
+      }
     }
   }
   return emptyHit_();
@@ -598,11 +657,27 @@ function labeledAsideLine_(line) {
   );
 }
 
-function vendorFromLine_(line) {
-  return normalizeExtractText(line)
+/** "Acme LLC Invoice" → "Acme LLC". A document word at the end is not part of the name. */
+function vendorFromLine_(line, phrases) {
+  var name = normalizeExtractText(line)
     .replace(/^(ספק|supplier)\s*:\s*/i, '')
     .replace(/\s+/g, ' ')
     .trim();
+  var list = (phrases || []).concat([
+    { type: 'tax_invoice', phrase: 'invoice' },
+    { type: 'receipt', phrase: 'receipt' }
+  ]);
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].type === 'not_invoice') continue;
+    var phrase = normalizeExtractText(list[i].phrase).replace(/\s+/g, ' ');
+    if (!phrase || name.length <= phrase.length) continue;
+    var tail = name.slice(name.length - phrase.length);
+    var head = name.slice(0, name.length - phrase.length);
+    if (tail.toLowerCase() !== phrase.toLowerCase() || !/\s$/.test(head)) continue;
+    var rest = head.replace(/[\s\-–—:|•]+$/, '').trim();
+    if (rest) return rest;
+  }
+  return name;
 }
 
 function nameLikeLine_(line, phrases, idKeywords) {
@@ -640,19 +715,19 @@ function findVendorNameHit_(lines, config, senderName) {
   if (titleAt >= 0) {
     for (i = titleAt - 1; i >= 0; i--) {
       if (!vendorCandidateLine_(lines[i], phrases, idKeywords, settings)) continue;
-      return { value: vendorFromLine_(lines[i]), keyword: 'line before title', line: lines[i] };
+      return { value: vendorFromLine_(lines[i], phrases), keyword: 'line before title', line: lines[i] };
     }
   }
   var after = titleAt >= 0 ? titleAt + 1 : 0;
   for (i = after; i < buyerAt; i++) {
     if (!vendorCandidateLine_(lines[i], phrases, idKeywords, settings)) continue;
     if (businessNameLine_(lines[i])) {
-      return { value: vendorFromLine_(lines[i]), keyword: 'business name', line: lines[i] };
+      return { value: vendorFromLine_(lines[i], phrases), keyword: 'business name', line: lines[i] };
     }
   }
   for (i = after; i < buyerAt; i++) {
     if (!vendorCandidateLine_(lines[i], phrases, idKeywords, settings)) continue;
-    return { value: vendorFromLine_(lines[i]), keyword: 'first name line', line: lines[i] };
+    return { value: vendorFromLine_(lines[i], phrases), keyword: 'first name line', line: lines[i] };
   }
   var fallback = String(senderName || '').trim();
   if (!fallback) return emptyHit_();
@@ -1051,15 +1126,29 @@ function invoiceRowsFromText(text, config, context, sourceKey) {
   var docs = splitDocuments(text, config);
   var many = docs.length > 1;
   var rows = [];
+  var fromSender = [];
+  var fileVendor = null;
   var i;
   for (i = 0; i < docs.length; i++) {
-    var fields = extractInvoice(docs[i].text, config, context);
+    var explained = explainInvoice(docs[i].text, config, context);
+    var vendorHit = explained.evidence[0];
+    var guessed = !vendorHit.value || vendorHit.keyword === 'sender display name';
+    fromSender.push(guessed);
+    if (!guessed && fileVendor == null) fileVendor = vendorHit.value;
+    var fields = explained.fields;
     if (many) {
       var note = 'pages ' + docs[i].range;
       fields.notes = fields.notes ? String(fields.notes) + '\n' + note : note;
       if (sourceKey) fields.source = sourceKey + '#p' + docs[i].range;
     }
     rows.push(fields);
+  }
+  // One file comes from one vendor: a page with no vendor line uses the
+  // vendor printed elsewhere in the file before the sender's display name.
+  if (many && fileVendor != null) {
+    for (i = 0; i < rows.length; i++) {
+      if (fromSender[i]) rows[i].vendor_name = fileVendor;
+    }
   }
   return rows;
 }
