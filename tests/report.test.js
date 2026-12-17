@@ -129,3 +129,30 @@ test('an empty answer key writes percents as blank', () => {
   assert.equal(scored.rows[0].match_percent, '');
   assert.equal(scored.rows[0].deterministic_matches, 0);
 });
+
+test('an answer row pairs with the invoice row that has the same source', () => {
+  // Rows copied from Invoices: no file name and no vendor id, only the source.
+  const invoices = [
+    { source: 'msg-a#1', vendor_name: 'Northwind Labs, PBC', doc_type: 'receipt', doc_number: '1111-2222-3333', total: 20, doc_date: '2026-11-23' },
+    { source: 'msg-a#0', vendor_name: 'Invoice', doc_type: 'tax_invoice', doc_number: 'B12XKQ90-0004', total: 20, doc_date: '2026-11-23' }
+  ];
+  const answers = [
+    { source: 'msg-a#0', vendor_name: 'Northwind Labs, PBC', doc_type: 'tax_invoice', doc_number: 'B12XKQ90-0004', total: '20', doc_date: '23/11/2026' },
+    { source: 'msg-a#1', vendor_name: 'Northwind Labs, PBC', doc_type: 'receipt', doc_number: '1111-2222-3333', total: '20.00', doc_date: '23/11/2026' }
+  ];
+  const scored = report.compareInvoicesToAnswerKey(invoices, answers);
+  const byField = {};
+  for (const row of scored.rows) byField[row.field] = row;
+  assert.equal(scored.unmatched, 0);
+  assert.equal(byField.doc_number.match_percent, '100%');
+  assert.equal(byField.total.match_percent, '100%');
+  assert.equal(byField.vendor_name.match_percent, '50%');
+});
+
+test('an answer row with an unknown source is unmatched', () => {
+  const scored = report.compareInvoicesToAnswerKey(
+    [{ source: 'msg-a#0', doc_number: '1' }],
+    [{ source: 'msg-b#0', doc_number: '1' }]
+  );
+  assert.equal(scored.unmatched, 1);
+});

@@ -34,3 +34,10 @@ The pasted manifest already turns on the **Drive API**, version **v2**, identifi
 - **Turn monthly trigger on** runs on day 2 at 08:00, Asia/Jerusalem. **Turn monthly trigger off** removes it.
 
 The copy that a client uses does not include the `dev` test functions. Those stay on the development account.
+
+## Fill AnswerKey (accuracy check)
+1. In `Invoices`, copy the month's rows (columns `vendor_name` to `status`) and paste values only (Ctrl+Shift+V) into `AnswerKey` under the header row. Both tabs have the same columns.
+2. Open each `file_link` and correct every wrong cell to what the document says. Leave a field empty when the document has none (no VAT on a foreign invoice).
+3. Delete rows that are not a separate real document (`DUPLICATE`, `NOT_INVOICE`). Add a row for a real invoice the run missed.
+4. Keep `source` as copied: each answer row is paired with the `Invoices` row that has the same `source`.
+5. Run `runThisMonth`. `Comparison` shows the percent of correct values per field. `confidence` and `status` are not scored.

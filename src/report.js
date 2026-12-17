@@ -144,11 +144,23 @@ function rowDocKey_(row) {
   return vendor + '|' + number;
 }
 
+function rowSourceText_(row) {
+  return String((row && row.source) || '').trim();
+}
+
+/** Same source first (rows copied from Invoices), then file stem, message id, vendor id + number. */
 function findInvoiceIndex_(invoices, used, answer) {
+  var source = rowSourceText_(answer);
   var stem = rowFileStem_(answer);
   var sourceId = rowSourceId_(answer);
   var docKey = rowDocKey_(answer);
   var i;
+  if (source) {
+    for (i = 0; i < invoices.length; i++) {
+      if (used[i]) continue;
+      if (rowSourceText_(invoices[i]) === source) return i;
+    }
+  }
   if (stem) {
     for (i = 0; i < invoices.length; i++) {
       if (used[i]) continue;
