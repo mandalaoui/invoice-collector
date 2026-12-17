@@ -1,5 +1,5 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '5';
+var EXTRACT_VERSION = '6';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -528,13 +528,26 @@ function docNumberNearTitle_(lines, config) {
   return null;
 }
 
+/**
+ * "Renews on Dec 02, 2026 … Invoice date Nov 02, 2026" → the date after the
+ * label. Null when the label is not found as written (e.g. reversed Hebrew)
+ * or no date follows it; the caller then takes the first date on the line.
+ */
+function dateAfterLabel_(line, keyword) {
+  var text = normalizeExtractText(line);
+  var label = normalizeExtractText(keyword).toLowerCase();
+  if (!label) return null;
+  var at = text.toLowerCase().indexOf(label);
+  if (at < 0) return null;
+  return dateToken_(text.slice(at + label.length)) || null;
+}
+
 function findDateHit_(lines, config) {
   var keywords = (config.keywords_date || []).slice().sort(function (a, b) {
     return squashExtract_(b).length - squashExtract_(a).length;
   });
   var index = firstKeywordLine_(lines, keywords, []);
   if (index >= 0) {
-    var token = dateToken_(lines[index]);
     var line = lines[index];
     var keyword = '';
     var k;
@@ -544,6 +557,7 @@ function findDateHit_(lines, config) {
         break;
       }
     }
+    var token = dateAfterLabel_(lines[index], keyword) || dateToken_(lines[index]);
     if (!token && index + 1 < lines.length) {
       token = dateToken_(lines[index + 1]);
       line = lines[index + 1];

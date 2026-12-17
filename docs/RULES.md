@@ -32,6 +32,7 @@ Check longest match first.
 - English month names too: `Nov 02, 2026`, `November 2, 2026`, `2 Nov 2026`. Stored as `DD/MM/YYYY`. They are never read as amounts.
 - With no date keyword, use the first date in the target month on any line (a line may hold several, e.g. a renewal date and a billing period).
 - Prefer near `תאריך`, `תאריך הפקה`, `Date`, `Invoice date`. Must fall in or near the target month.
+- On a line with several dates, take the date right after the label (`Renews on Dec 02 … Invoice date Nov 02` → Nov 02).
 
 ## Document number
 - Near `מס' חשבונית`, `חשבונית מס מספר`, `מספר מסמך`, `מס' מסמך`, `קבלה מספר`, `Invoice #`, `Invoice No`, `Invoice reference`, `Invoice number`, `Receipt number`, `הצעת מחיר`, `מספר`, `Quote`.

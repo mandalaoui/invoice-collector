@@ -97,3 +97,14 @@ test('"invoice" inside a sentence does not make a document a tax invoice', () =>
   const receipt = extract.extractInvoice('Corner Bakery Ltd Receipt\nPaid against invoice 551\nTotal 12.00', value);
   assert.equal(receipt.doc_type, 'receipt');
 });
+
+test('on a line with several dates, the date right after the date label wins', () => {
+  const value = settings();
+  const line =
+    'Subscription .... Renews on .... Dec 02, 2026 Billing period .... Nov 02, 2026 – Dec 02, 2026 Invoice reference .... B4F2296031 Invoice date .... Nov 02, 2026 Status .... Paid';
+  const fields = extract.extractInvoice('Northwind Cloud Services LLC Invoice\n' + line + '\nTotal in ILS .... ILS73.17', value);
+  assert.equal(fields.doc_date, '02/11/2026');
+  assert.equal(fields.doc_number, 'B4F2296031');
+  // A label with its date on the next line still works.
+  assert.equal(extract.extractInvoice('Acme Ltd\nתאריך\n05/11/2026\nTotal 10.00', value).doc_date, '05/11/2026');
+});

@@ -14,7 +14,7 @@ function testExtractV4() {
     Logger.log('%s %s %s', ok ? 'ok' : 'FAIL', name, detail || '');
   }
   Logger.log('extract version %s', EXTRACT_VERSION);
-  check('extract version', EXTRACT_VERSION === '5', EXTRACT_VERSION);
+  check('extract version', EXTRACT_VERSION === '6', EXTRACT_VERSION);
 
   var subscription = extractInvoice(
     [
