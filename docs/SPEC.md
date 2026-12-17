@@ -57,7 +57,7 @@ Once a month, collect all expense invoices/receipts (20–100) from the business
 ## Validation rules
 - total ≈ before + vat (±1 ₪).
 - vat ≈ 18% of before (flag otherwise; may be exempt vendor).
-- Duplicate = same vendor_id + doc_number.
+- Duplicate = same vendor_id + doc_number. Without vendor_id: same vendor name, type, number and total (see `RULES.md`).
 - Receipt without tax invoice → flag "not valid for VAT deduction alone".
 - Above allocation threshold without allocation_number → flag.
 

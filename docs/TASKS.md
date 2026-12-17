@@ -18,7 +18,7 @@
 - [x] 2.4 Write rows to `Invoices`. Done when: sheet filled for test month. ✅
 
 ## Phase 3 — Real month (tuning)
-- [ ] 3.1 Fill `AnswerKey` manually for last month (steps in `docs/INSTALL.md`, rows pair by `source`).
+- [x] 3.1 Fill `AnswerKey` manually for last month (steps in `docs/INSTALL.md`, rows pair by `source`). ✅ November 2026: 7 documents, 100% on every field (checked against the document text; small sample, mostly test documents).
 - [x] 3.2 Accuracy report: compare `Invoices` vs `AnswerKey` per field. Done when: % per field shown. ✅
 - [ ] 3.3 Improve rules in `RULES.md`/Settings until MVP criteria met.
 
