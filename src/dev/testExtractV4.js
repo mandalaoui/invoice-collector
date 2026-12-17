@@ -14,7 +14,7 @@ function testExtractV4() {
     Logger.log('%s %s %s', ok ? 'ok' : 'FAIL', name, detail || '');
   }
   Logger.log('extract version %s', EXTRACT_VERSION);
-  check('extract version', EXTRACT_VERSION === '6', EXTRACT_VERSION);
+  check('extract version', EXTRACT_VERSION === '7', EXTRACT_VERSION);
 
   var subscription = extractInvoice(
     [
@@ -36,6 +36,24 @@ function testExtractV4() {
 
   var mention = extractInvoice('Acme Ltd\nYour quote Q-17\nWe will send the invoice\nTotal 10.00', settings);
   check('invoice in a sentence is not a title', mention.doc_type === 'not_invoice', mention.doc_type);
+
+  var stripeInvoice = extractInvoice(
+    'Invoice\nInvoice number B12XKQ90-0004 Date of issue November 23, 2026\nNorthwind Labs, PBC\nBill to\nSample Buyer\nSubtotal $20.00 Total $20.00',
+    settings,
+    { senderName: 'Northwind Labs, PBC' }
+  );
+  check('title Invoice is not the vendor', stripeInvoice.vendor_name === 'Northwind Labs, PBC', stripeInvoice.vendor_name);
+  check('dashed number kept whole', stripeInvoice.doc_number === 'B12XKQ90-0004', stripeInvoice.doc_number);
+  var stripeReceipt = extractInvoice(
+    'Receipt\nInvoice number B12XKQ90-0004 Receipt number 1111-2222-3333 Date paid November 23, 2026\nNorthwind Labs, PBC\nTotal $20.00',
+    settings
+  );
+  check('receipt uses its own number', stripeReceipt.doc_number === '1111-2222-3333', stripeReceipt.doc_number);
+  var copy = Object.assign({}, stripeInvoice, { confidence: 0.9 });
+  check('duplicate without vendor id', classifyInvoice(copy, settings, [stripeInvoice]).status === 'DUPLICATE', classifyInvoice(copy, settings, [stripeInvoice]).status);
+  check('quoted sender name', displayNameFromHeader('"Northwind Labs, PBC" <b@n.example>') === 'Northwind Labs, PBC', displayNameFromHeader('"Northwind Labs, PBC" <b@n.example>'));
+  var links = findInvoiceLinks('https://cdn.example/invoice_illustration.png\nhttps://app.example/download\nhttps://pay.example/invoice/abc/pdf');
+  check('image and download links skipped', links.length === 1 && links[0] === 'https://pay.example/invoice/abc/pdf', links.join(' '));
 
   var dated = extractInvoice('Acme Ltd\nInvoice date: November 3, 2026\nTotal 10.00', settings);
   check('long month name', dated.doc_date === '03/11/2026', dated.doc_date);

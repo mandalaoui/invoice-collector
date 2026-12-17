@@ -48,7 +48,7 @@ function displayNameFromHeader(from) {
   var text = String(from || '').trim();
   var angle = text.lastIndexOf('<');
   var name = angle > 0 ? text.slice(0, angle) : '';
-  name = name.replace(/^"+|"+$/g, '').trim();
+  name = name.trim().replace(/^"+|"+$/g, '').trim();
   if (name) return name;
   var email = emailFromHeader(text);
   var at = email.indexOf('@');
@@ -103,10 +103,12 @@ function extractHttpUrls_(text) {
   return found;
 }
 
+/** A PDF, or a page whose path names an invoice. Images and a bare /download page are not. */
 function isInvoiceLink_(url) {
   if (isPdfUrl_(url)) return true;
   var path = decodeUrlPart_(textUrlPath_(url)).toLowerCase();
-  if (/invoice|receipt|billing|statement|subscription|payment|download/.test(path)) return true;
+  if (/\.(png|jpe?g|gif|svg|webp|ico)$/.test(path)) return false;
+  if (/invoice|receipt|billing|statement|subscription|payment/.test(path)) return true;
   return /חשבונית|קבלה|הזמנה|תשלום/.test(path);
 }
 
@@ -187,8 +189,21 @@ function fetchInvoiceLink_(url) {
   };
 }
 
+/**
+ * Links worth fetching for a message. A message that already carries an
+ * invoice file is not followed: its links are copies of the same documents.
+ */
+function messageInvoiceLinks_(message) {
+  var attachments = (message && message.attachments) || [];
+  for (var a = 0; a < attachments.length; a++) {
+    var file = attachments[a] || {};
+    if (isCollectableAttachment_(file.name, file.mime)) return [];
+  }
+  return findInvoiceLinks((message && (message.body || message.bodyText)) || '');
+}
+
 function responsesForMessage_(message) {
-  var links = findInvoiceLinks(message && (message.body || message.bodyText) || '');
+  var links = messageInvoiceLinks_(message);
   var out = {};
   for (var i = 0; i < links.length; i++) {
     try {
@@ -291,7 +306,7 @@ function buildCollectWork(messages, responsesByMessageId, classifyNotice) {
     var message = list[i];
     if (!message || !message.id) continue;
     var map = responses[message.id] || {};
-    var links = findInvoiceLinks(message.body || message.bodyText || '');
+    var links = messageInvoiceLinks_(message);
     var saved = false;
     var reviewed = false;
     var n;

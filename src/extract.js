@@ -1,5 +1,5 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '6';
+var EXTRACT_VERSION = '7';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -427,7 +427,7 @@ function withoutMoney_(line) {
 /** Q-17, INV-44190, A7E7515791. Amounts and 9-digit ids do not match. */
 function letterDocToken_(line) {
   var cleaned = withoutMoney_(stripDates_(line)).replace(/[–—−‐‑]/g, '-');
-  var forward = /(?:^|[^A-Za-z0-9])([A-Z]+-?\d[A-Z0-9]*)(?![A-Za-z0-9])/i.exec(cleaned);
+  var forward = /(?:^|[^A-Za-z0-9])([A-Z]+-?\d[A-Z0-9]*(?:-\d+)*)(?![A-Za-z0-9])/i.exec(cleaned);
   if (forward) return forward[1];
   var reversed = /(?:^|[^A-Za-z0-9])-?(\d+)-?([A-Z]+)(?![A-Za-z0-9])/i.exec(cleaned);
   if (reversed) return reversed[2].toUpperCase() + '-' + reversed[1];
@@ -436,6 +436,8 @@ function letterDocToken_(line) {
 
 function numericDocToken_(line, ids) {
   var withoutDates = withoutMoney_(stripDates_(line));
+  var grouped = /(?:^|[^\d-])(\d{3,}(?:-\d{3,})+)(?![\d-])/.exec(withoutDates);
+  if (grouped) return grouped[1];
   var match;
   var pattern = /(?:^|[^\d])(\d{3,8})(?!\d)/g;
   while ((match = pattern.exec(withoutDates))) {
@@ -454,7 +456,29 @@ function emptyHit_() {
   return { value: null, keyword: '', line: '' };
 }
 
-function findDocNumberHit_(lines, config) {
+/** The number written right after a label on the same line, e.g. "… Receipt number 1111-2222-3333". */
+function numberAfterLabel_(lines, labels, ids) {
+  var list = lines || [];
+  for (var k = 0; k < labels.length; k++) {
+    var label = normalizeExtractText(labels[k]).toLowerCase();
+    for (var i = 0; i < list.length; i++) {
+      var text = normalizeExtractText(list[i]);
+      var at = text.toLowerCase().indexOf(label);
+      if (at < 0) continue;
+      var tail = text.slice(at + label.length).replace(/^[\s:#.]+/, '');
+      var token = letterDocToken_(tail) || numericDocToken_(tail, ids);
+      if (token) return { value: token, keyword: labels[k], line: list[i] };
+    }
+  }
+  return null;
+}
+
+function findDocNumberHit_(lines, config, docType) {
+  // A receipt is numbered by its receipt number, not the invoice it pays.
+  if (docType === 'receipt') {
+    var own = numberAfterLabel_(lines, ['Receipt number', 'Receipt #', 'מספר קבלה', 'קבלה מספר'], collectIdNumbers_(lines, config));
+    if (own) return own;
+  }
   var near = docNumberNearTitle_(lines, config);
   if (near) return near;
   var keywords = (config.keywords_doc_number || []).slice();
@@ -654,7 +678,7 @@ function ownCompanyLine_(line, config) {
 function businessNameLine_(line) {
   var flat = compactCompany_(line);
   if (flat.indexOf('בעמ') >= 0) return true;
-  return /\b(ltd|inc|llc|gmbh|corp)\b\.?/i.test(line);
+  return /\b(ltd|inc|llc|gmbh|corp|corporation|limited|pbc|llp|plc)\b\.?/i.test(line);
 }
 
 function buyerMarkerLine_(line) {
@@ -724,6 +748,7 @@ function nameLikeLine_(line, phrases, idKeywords) {
 
 function vendorCandidateLine_(line, phrases, idKeywords, settings) {
   if (headerNoiseLine_(line) || labeledAsideLine_(line)) return false;
+  if (/^(tax\s+)?(invoice|receipt)\b[\s\d#:.\-]*$/i.test(normalizeExtractText(line))) return false;
   if (titleTypeOnLine_(line, phrases) || letterDocToken_(line)) return false;
   if (!nameLikeLine_(line, phrases, idKeywords) || ownCompanyLine_(line, settings)) return false;
   if (!businessNameLine_(line) && listAmounts_(line).length) return false;
@@ -1016,7 +1041,7 @@ function explainInvoice(text, config, context) {
         settings.amount_tolerance
       );
   var docType = findDocTypeHit_(text, settings);
-  var docNumber = findDocNumberHit_(lines, settings);
+  var docNumber = findDocNumberHit_(lines, settings, docType.value);
   var docDate = findDateHit_(lines, settings);
   var vendorId = findVendorIdHit_(lines, settings);
   var vendorName = findVendorNameHit_(lines, settings, meta.senderName);
@@ -1266,14 +1291,29 @@ function classifyInvoice(fields, config, existing) {
   return { status: 'OK', reasons: [] };
 }
 
+function duplicateKeyPart_(value) {
+  return compactCompany_(value == null ? '' : String(value)).replace(/[.,]/g, '');
+}
+
+/**
+ * Same vendor id and number. Without a vendor id (foreign vendors), the same
+ * vendor name, type, number and total, so an invoice and its receipt stay apart.
+ */
 function duplicateInvoice_(fields, existing) {
-  if (!fields || !fields.vendor_id || !fields.doc_number) return false;
+  if (!fields || !fields.doc_number) return false;
   var rows = existing || [];
   for (var i = 0; i < rows.length; i++) {
-    if (!rows[i]) continue;
-    if (String(rows[i].vendor_id || '') === String(fields.vendor_id) && String(rows[i].doc_number || '') === String(fields.doc_number)) {
-      return true;
+    var row = rows[i];
+    if (!row || String(row.doc_number || '') !== String(fields.doc_number)) continue;
+    if (fields.vendor_id) {
+      if (String(row.vendor_id || '') === String(fields.vendor_id)) return true;
+      continue;
     }
+    if (row.vendor_id || !fields.vendor_name || fields.total == null || fields.total === '') continue;
+    if (duplicateKeyPart_(row.vendor_name) !== duplicateKeyPart_(fields.vendor_name)) continue;
+    if (String(row.doc_type || '') !== String(fields.doc_type || '')) continue;
+    if (Number(row.total) !== Number(fields.total)) continue;
+    return true;
   }
   return false;
 }

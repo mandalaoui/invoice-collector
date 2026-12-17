@@ -36,7 +36,8 @@ Check longest match first.
 
 ## Document number
 - Near `מס' חשבונית`, `חשבונית מס מספר`, `מספר מסמך`, `מס' מסמך`, `קבלה מספר`, `Invoice #`, `Invoice No`, `Invoice reference`, `Invoice number`, `Receipt number`, `הצעת מחיר`, `מספר`, `Quote`.
-- A document number is digits, or letters, digits, and dashes (`10482`, `INV-44190`, `Q-17`, `A7E7515791`).
+- A document number is digits, or letters, digits, and dashes (`10482`, `INV-44190`, `Q-17`, `A7E7515791`, `C765TNO0-0008`, `2392-6189-7039`).
+- A receipt takes the number after `Receipt number` / `מספר קבלה`, not the invoice number it pays.
 
 ## Vendor ID
 - `ח.פ`, `ע.מ`, `עוסק מורשה`, `ח"פ` followed by 9 digits. Exclude the company's own ID (from Settings).
@@ -49,7 +50,16 @@ Check longest match first.
 2. Else first strong line at top of doc.
 3. Else, in a file with several documents, the vendor found on another document in the same file.
 4. Else sender display name.
+- A line that is only `Invoice` or `Receipt` is a title, not a vendor. `PBC`, `LLP`, `PLC`, `Limited`, `Corporation` mark a company line like `Ltd`, `Inc`, `LLC`, `בע"מ`.
 - A document word at the end of the vendor line is dropped: `Acme LLC Invoice` → `Acme LLC`.
+
+## Duplicates
+- Same vendor id and document number → DUPLICATE.
+- No vendor id (foreign vendors): same vendor name, document type, number and total → DUPLICATE. An invoice and its receipt stay two rows.
+
+## Links in the email
+- A message with an invoice attachment (PDF, JPG, PNG) is not followed through its links: they are copies.
+- Image links and a bare `/download` page are not invoice links.
 
 ## Confidence (simple scoring)
 +0.25 total found, +0.2 date in month, +0.15 doc_number, +0.15 vendor_id, +0.15 VAT check passes, +0.1 known vendor.
