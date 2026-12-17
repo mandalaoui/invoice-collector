@@ -1263,13 +1263,28 @@ function jpegToPdfBytes(bytes) {
   return toByteArray_(out);
 }
 
+/**
+ * Replaces Comparison with the grid as plain text. clear() drops old cell formats,
+ * and the text format stops Sheets reading "2026-11" as a date (a count of 7 once showed as "1900-1").
+ */
+function writeComparisonGrid(sheet, grid) {
+  sheet.clear();
+  if (!grid || !grid.length) return;
+  var range = sheet.getRange(1, 1, grid.length, grid[0].length);
+  range.setNumberFormat('@');
+  range.setValues(grid.map(function (row) {
+    return row.map(function (value) {
+      return value == null ? '' : String(value);
+    });
+  }));
+}
+
 function writeMonthlySummary(rows, month) {
   var summary = summarizeMonth(rowsForMonth(rows, month));
   var sheet = comparisonSheet_();
   var existing = sheet.getLastRow() === 0 ? [] : sheet.getDataRange().getValues();
   var grid = withMonthlySummary(existing, summary, month);
-  sheet.clearContents();
-  if (grid.length) sheet.getRange(1, 1, grid.length, grid[0].length).setValues(grid);
+  writeComparisonGrid(sheet, grid);
   return summary;
 }
 
@@ -1435,14 +1450,13 @@ function readAnswerKeyRows() {
 function writeAccuracyReport(invoices, answerKey) {
   var report = compareInvoicesToAnswerKey(invoices, answerKey);
   var grid = comparisonGrid(report.rows);
-  var sheet = comparisonSheet_();
-  sheet.clearContents();
-  sheet.getRange(1, 1, grid.length, grid[0].length).setValues(grid);
+  writeComparisonGrid(comparisonSheet_(), grid);
   return report;
 }
 
 if (typeof module !== 'undefined') {
   module.exports = {
+    writeComparisonGrid: writeComparisonGrid,
     ACCURACY_FIELDS: ACCURACY_FIELDS,
     fieldValuesEqual: fieldValuesEqual,
     matchPercentNumber: matchPercentNumber,

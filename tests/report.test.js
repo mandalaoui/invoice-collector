@@ -156,3 +156,23 @@ test('an answer row with an unknown source is unmatched', () => {
   );
   assert.equal(scored.unmatched, 1);
 });
+
+test('Comparison is cleared with its formats and written as plain text', () => {
+  const calls = [];
+  const range = {
+    setNumberFormat: (format) => calls.push(['format', format]),
+    setValues: (values) => calls.push(['values', values])
+  };
+  const sheet = {
+    clear: () => calls.push(['clear']),
+    clearContents: () => calls.push(['clearContents']),
+    getRange: (row, col, rows, cols) => { calls.push(['range', row, col, rows, cols]); return range; }
+  };
+  report.writeComparisonGrid(sheet, [['field', 'answer_key_count'], ['doc_type', 7], ['month', '2026-11'], ['x', null]]);
+  assert.deepEqual(calls, [
+    ['clear'],
+    ['range', 1, 1, 4, 2],
+    ['format', '@'],
+    ['values', [['field', 'answer_key_count'], ['doc_type', '7'], ['month', '2026-11'], ['x', '']]]
+  ]);
+});

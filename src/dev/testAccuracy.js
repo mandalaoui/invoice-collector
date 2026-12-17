@@ -55,6 +55,10 @@ function testAccuracy() {
     if (String(values[0][0]) !== 'field' || String(values[0][values[0].length - 1]) !== 'match_percent') {
       throw new Error('Comparison header is ' + values[0].join(','));
     }
+    var shown = sheet.getDataRange().getDisplayValues();
+    for (var d = 1; d <= ACCURACY_FIELDS.length; d++) {
+      if (!/^\d+$/.test(shown[d][1])) throw new Error(shown[d][0] + ' count shows "' + shown[d][1] + '"');
+    }
     var parts = [];
     for (var i = 1; i < values.length; i++) {
       var percent = values[i][values[0].length - 1];
