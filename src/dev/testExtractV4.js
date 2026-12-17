@@ -1,7 +1,7 @@
 /**
  * Dev only. Checks English invoice references, English month dates, the
- * trailing "Invoice" word in a vendor name, and the vendor of a later
- * document in a combined file. Changes no settings. Logs PASS or FAIL.
+ * trailing "Invoice" word in a vendor name, a plain English "Invoice" title,
+ * and the vendor of a later document in a combined file. Changes no settings. Logs PASS or FAIL.
  */
 function testExtractV4() {
   var settings = getConfig();
@@ -14,7 +14,7 @@ function testExtractV4() {
     Logger.log('%s %s %s', ok ? 'ok' : 'FAIL', name, detail || '');
   }
   Logger.log('extract version %s', EXTRACT_VERSION);
-  check('extract version', EXTRACT_VERSION === '4', EXTRACT_VERSION);
+  check('extract version', EXTRACT_VERSION === '5', EXTRACT_VERSION);
 
   var subscription = extractInvoice(
     [
@@ -32,6 +32,10 @@ function testExtractV4() {
   check('english date', subscription.doc_date === '02/11/2026', subscription.doc_date);
   check('vendor without Invoice', subscription.vendor_name === 'Northwind Cloud Services LLC', subscription.vendor_name);
   check('english total', subscription.total === 73.17, String(subscription.total));
+  check('english invoice type', subscription.doc_type === 'tax_invoice', subscription.doc_type);
+
+  var mention = extractInvoice('Acme Ltd\nYour quote Q-17\nWe will send the invoice\nTotal 10.00', settings);
+  check('invoice in a sentence is not a title', mention.doc_type === 'not_invoice', mention.doc_type);
 
   var dated = extractInvoice('Acme Ltd\nInvoice date: November 3, 2026\nTotal 10.00', settings);
   check('long month name', dated.doc_date === '03/11/2026', dated.doc_date);

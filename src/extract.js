@@ -1,5 +1,5 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '4';
+var EXTRACT_VERSION = '5';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -112,6 +112,22 @@ function titleTypeOnLine_(line, phrases) {
   return null;
 }
 
+/**
+ * Plain English "Invoice" counts only as a title: a line that starts with it
+ * ("Invoice #10482", "Invoice reference: …"), or the first line or a company
+ * line that ends with it ("Acme LLC Invoice"). "We will send the invoice" does not.
+ */
+function englishInvoiceTitle_(lines) {
+  var list = lines || [];
+  for (var i = 0; i < list.length; i++) {
+    var line = normalizeExtractText(list[i]);
+    var starts = /^invoice\b/i.test(line);
+    var ends = /\sinvoice$/i.test(line) && (i === 0 || businessNameLine_(line));
+    if (starts || ends) return { value: 'tax_invoice', keyword: 'Invoice', line: list[i] };
+  }
+  return null;
+}
+
 function findDocTypeHit_(text, config) {
   var phrases = docTypePhrases_(config);
   var lines = extractLines_(text);
@@ -120,6 +136,8 @@ function findDocTypeHit_(text, config) {
     var title = titleTypeOnLine_(lines[i], phrases);
     if (title) return title;
   }
+  var english = englishInvoiceTitle_(lines);
+  if (english) return english;
   var n;
   for (i = 0; i < phrases.length; i++) {
     if (!phraseHits_(text, phrases[i].phrase)) continue;

@@ -15,6 +15,8 @@
 | credit_note | חשבונית זיכוי, זיכוי, credit note |
 | not_invoice | הצעת מחיר, quote, newsletter, promotion, "הזמנה התקבלה" without amounts |
 Check longest match first.
+- A line that starts with a type phrase is a title and wins over a phrase found anywhere.
+- Plain English `Invoice` → tax_invoice, but only as a title: a line that starts with it (`Invoice #10482`), or the first line or a company line that ends with it (`Acme LLC Invoice`). "We will send the invoice" does not count.
 
 ## Total
 - Keywords (priority order): `סה"כ לתשלום`, `סכום לתשלום`, `סה"כ כולל מע"מ`, `סה"כ לזיכוי`, `סה"כ`, `Total due`, `Amount due`, `Total`.

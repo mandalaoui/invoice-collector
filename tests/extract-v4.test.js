@@ -80,3 +80,20 @@ test('a single document with no vendor line still falls back to the sender name'
   assert.equal(rows.length, 1);
   assert.equal(rows[0].vendor_name, 'Test Sender');
 });
+
+test('a plain English "Invoice" title is a tax invoice', () => {
+  const value = settings();
+  assert.equal(extract.extractInvoice(SUBSCRIPTION_TEXT, value).doc_type, 'tax_invoice');
+  assert.equal(extract.extractInvoice('Invoice #10482\nAcme Ltd\nTotal 10.00', value).doc_type, 'tax_invoice');
+  assert.equal(extract.extractInvoice('Acme Ltd\nInvoice\nTotal 10.00', value).doc_type, 'tax_invoice');
+});
+
+test('"invoice" inside a sentence does not make a document a tax invoice', () => {
+  const value = settings();
+  const quote = extract.extractInvoice('Acme Ltd\nYour quote Q-17\nWe will send the invoice\nTotal 10.00', value);
+  assert.equal(quote.doc_type, 'not_invoice');
+  const notice = extract.extractInvoice('Acme Ltd\nThanks for your order\nYou can view the invoice in your account', value);
+  assert.equal(notice.doc_type, null);
+  const receipt = extract.extractInvoice('Corner Bakery Ltd Receipt\nPaid against invoice 551\nTotal 12.00', value);
+  assert.equal(receipt.doc_type, 'receipt');
+});
