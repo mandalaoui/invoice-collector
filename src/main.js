@@ -163,18 +163,22 @@ function collectClientMonth(config, limit) {
     skipped['no invoice attachment or body'] = (skipped['no invoice attachment or body'] || 0) + 1;
   }
   var coverage = formatRunCoverage(searched.queryCounts, skipped, searched.messages.length);
-  var capped = limitCollectPlans(plans, limit || {});
+  var stored = splitStoredPlans(plans, existing, function (messageId) {
+    return messageVersionStale(existing, messageId, EXTRACT_VERSION);
+  });
+  var capped = limitCollectPlans(stored.todo, limit || {});
   var settings = clientExtractConfig_(source, plan.month);
   var startedAt = Date.now();
   var seen = {};
   var processed = 0;
   var written = 0;
   var folder = null;
-  var finished = [];
+  var finished = stored.done.slice();
   for (var i = 0; i < capped.length; i++) {
     var item = capped[i];
     if (!seen[item.messageId]) {
-      if (runShouldStop(startedAt, Date.now(), RUN_TIME_BUDGET_MS, processed, 0) === 'time') break;
+      // The first message always runs, so every run moves the month forward.
+      if (processed > 0 && runShouldStop(startedAt, Date.now(), RUN_TIME_BUDGET_MS, processed, 0) === 'time') break;
       seen[item.messageId] = true;
       processed++;
       if (messageVersionStale(existing, item.messageId, EXTRACT_VERSION)) {
@@ -217,15 +221,141 @@ function collectClientMonth(config, limit) {
     rows: written,
     queryLogs: searched.queryLogs,
     scanned: searched.messages.length,
-    coverage: coverage
+    coverage: coverage,
+    remaining: remainingMessageCount(plans, finished)
   };
 }
 
 /**
- * Summary, merged PDF, and draft for the Settings month.
+ * Plans whose rows are already on the sheet need no work and do not count
+ * toward the batch. A message stored by an older extract version is redone.
+ * @param {Array<Object>} plans
+ * @param {Array<Object>} existing Invoices rows
+ * @param {function(string): boolean=} isStale
+ * @return {{done: Array<Object>, todo: Array<Object>}}
+ */
+function splitStoredPlans(plans, existing, isStale) {
+  var stale = isStale || function () {
+    return false;
+  };
+  var done = [];
+  var todo = [];
+  var list = plans || [];
+  for (var i = 0; i < list.length; i++) {
+    var item = list[i];
+    if (!stale(item.messageId) && rowAlreadyStored_(existing, clientSourceKey_(item))) done.push(item);
+    else todo.push(item);
+  }
+  return { done: done, todo: todo };
+}
+
+/**
+ * Messages that still have a planned file this run did not finish.
+ * @return {number}
+ */
+function remainingMessageCount(plans, finished) {
+  var left = {};
+  var list = plans || [];
+  var i;
+  for (i = 0; i < list.length; i++) {
+    var id = String(list[i].messageId || '');
+    left[id] = (left[id] || 0) + 1;
+  }
+  var done = finished || [];
+  for (i = 0; i < done.length; i++) {
+    var fid = String(done[i].messageId || '');
+    if (left[fid]) left[fid]--;
+  }
+  var count = 0;
+  var ids = Object.keys(left);
+  for (i = 0; i < ids.length; i++) {
+    if (left[ids[i]] > 0) count++;
+  }
+  return count;
+}
+
+var CONTINUE_TRIGGER_HANDLER = 'continueMonthlyJob';
+var CONTINUE_DELAY_MS = 60 * 1000;
+var MONTHLY_PROGRESS_PROPERTY = 'MONTHLY_PROGRESS';
+
+/**
+ * complete: nothing is left, publish the month.
+ * partial: messages are left and this run moved forward, so continue.
+ * stuck: messages are left and the count did not drop since the last
+ * partial run of the same month.
+ * @param {{messages?: number, remaining?: number}} collected
+ * @param {{month: string, remaining: number}|null} previous
+ * @param {string} month
+ * @return {string}
+ */
+function monthlyRunState(collected, previous, month) {
+  var remaining = Number(collected && collected.remaining) || 0;
+  if (remaining <= 0) return 'complete';
+  if (!(Number(collected.messages) > 0)) return 'stuck';
+  if (previous && previous.month === month && remaining >= Number(previous.remaining)) return 'stuck';
+  return 'partial';
+}
+
+function readMonthlyProgress_() {
+  var raw = PropertiesService.getScriptProperties().getProperty(MONTHLY_PROGRESS_PROPERTY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (ignore) {
+    return null;
+  }
+}
+
+function writeMonthlyProgress_(progress) {
+  var props = PropertiesService.getScriptProperties();
+  if (progress) props.setProperty(MONTHLY_PROGRESS_PROPERTY, JSON.stringify(progress));
+  else props.deleteProperty(MONTHLY_PROGRESS_PROPERTY);
+}
+
+function removeContinueTriggers_() {
+  var triggers = ScriptApp.getProjectTriggers();
+  var removed = 0;
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() !== CONTINUE_TRIGGER_HANDLER) continue;
+    ScriptApp.deleteTrigger(triggers[i]);
+    removed++;
+  }
+  return removed;
+}
+
+/** One pending continuation at most. */
+function scheduleContinueRun_() {
+  removeContinueTriggers_();
+  ScriptApp.newTrigger(CONTINUE_TRIGGER_HANDLER).timeBased().after(CONTINUE_DELAY_MS).create();
+}
+
+/** Trigger handler: the next batch of an unfinished month. */
+function continueMonthlyJob() {
+  removeContinueTriggers_();
+  return runMonthlyJob();
+}
+
+/**
+ * Saves the next batch of the Settings month. While messages are left, the
+ * run logs `partial` and schedules the next batch. The summary, merged PDF,
+ * and draft are made only by the run that finishes the month.
  * @return {Object}
  */
 function runMonthlyJob() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30 * 1000)) {
+    // Another batch is running. Try again later instead of losing this run.
+    scheduleContinueRun_();
+    return { busy: true };
+  }
+  try {
+    return runMonthlyJobLocked_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runMonthlyJobLocked_() {
   var config = getConfig();
   var month = resolveCollectMonth(config.month, todayYmd_());
   var started = new Date();
@@ -248,6 +378,20 @@ function runMonthlyJob() {
     });
     entry.messages = collected.messages || 0;
     entry.coverage = collected.coverage || '';
+    var state = monthlyRunState(collected, readMonthlyProgress_(), month);
+    if (state === 'stuck') {
+      throw new Error('no progress: ' + collected.remaining + ' messages are still left for ' + month);
+    }
+    if (state === 'partial') {
+      writeMonthlyProgress_({ month: month, remaining: collected.remaining });
+      scheduleContinueRun_();
+      entry.finishedAt = new Date();
+      entry.status = 'partial';
+      entry.coverage += '; left ' + collected.remaining + ' messages, next batch in 1 minute';
+      updateRunLog_(logRow, entry);
+      return { month: month, partial: true, messages: entry.messages, remaining: collected.remaining };
+    }
+    writeMonthlyProgress_(null);
     var result = publishMonth_(config, month, collected);
     entry.finishedAt = new Date();
     entry.files = result.pages || 0;
@@ -262,6 +406,10 @@ function runMonthlyJob() {
     entry.status = 'error';
     try {
       updateRunLog_(logRow, entry);
+    } catch (ignore) {}
+    try {
+      // A failed chain starts over on the next run instead of looking stuck.
+      writeMonthlyProgress_(null);
     } catch (ignore) {}
     sendOwnerError_(error, month, config.owner_email);
     throw error;
@@ -355,6 +503,9 @@ function listMonthlyTriggers() {
 if (typeof module !== 'undefined') {
   module.exports = {
     monthlyTriggerSpec: monthlyTriggerSpec,
+    splitStoredPlans: splitStoredPlans,
+    remainingMessageCount: remainingMessageCount,
+    monthlyRunState: monthlyRunState,
     buildOwnerErrorMail: buildOwnerErrorMail,
     ownerErrorRecipient: ownerErrorRecipient
   };

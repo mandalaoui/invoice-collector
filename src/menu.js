@@ -30,7 +30,19 @@ function onOpen() {
 }
 
 function runThisMonth() {
-  return runMonthlyJob();
+  var result = runMonthlyJob();
+  var note = '';
+  if (result && result.busy) note = 'Another run is in progress. This one will start again in about a minute.';
+  if (result && result.partial) {
+    note = 'Saved ' + result.messages + ' messages. ' + result.remaining +
+      ' are left; the next batch starts in about a minute. The draft is made when the month is done.';
+  }
+  if (note) {
+    try {
+      SpreadsheetApp.getActive().toast(note, 'Invoice Collector', 15);
+    } catch (ignore) {}
+  }
+  return result;
 }
 
 function turnMonthlyTriggerOn() {
