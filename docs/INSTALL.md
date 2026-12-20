@@ -22,15 +22,19 @@ The pasted manifest already turns on the **Drive API**, version **v2**, identifi
 
 ## First run
 
-1. Open the spreadsheet named **Invoice Collector**. If it is not there yet, in the editor run `install` once and authorize Sheets, Drive, and Gmail.
+1. Open the spreadsheet named **Invoice Collector**. If it is not there yet, in the editor run `install` once and authorize Sheets, Drive, Gmail, and external requests. External requests are used only to download an invoice PDF from a link in a vendor's mail; nothing from the company is sent with it.
 2. Reload the sheet. Use the menu **Invoice Collector → Install**.
 3. When owner or accountant is empty, Install asks for those two addresses and nothing else. Put the company name, company id, and month in Settings yourself.
 4. Install creates the tabs, the default Settings rows, the Gmail labels `invoices/processed` and `invoices/review`, and a My Drive folder named `Invoices`. Run it again: it keeps existing rows, labels, and that folder.
 
+## Updating an existing copy
+
+Paste the new `dist/Code.gs` and `dist/appsscript.json` the same way. When the manifest asks for a new permission, run any menu item once and approve it.
+
 ## After install
 
 - **Test run (draft to me)** uses at most 3 documents. The draft is addressed to you. Nothing is sent. The file is `__test_run_YYYY-MM.pdf`. `YYYY-MM_merged.pdf` is left as it is.
-- **Run this month** builds the full pack and a draft to the accountant. A person sends that draft. If the run fails, the error mail goes only to the owner.
+- **Run this month** saves the month in batches of `batch_size` messages. While messages are left, RunLog shows `partial` and the next batch starts by itself about a minute later. The run that finishes the month builds the full pack and a draft to the accountant. A person sends that draft. If the run fails, the error mail goes only to the owner.
 - **Turn monthly trigger on** runs on day 2 at 08:00, Asia/Jerusalem. **Turn monthly trigger off** removes it.
 
 The copy that a client uses does not include the `dev` test functions. Those stay on the development account.

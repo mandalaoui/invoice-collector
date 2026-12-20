@@ -184,3 +184,16 @@ test('rows for a message are rewritten only when extract_version changes', () =>
   assert.equal(sheet.planInvoiceRows([current], [same], extract.EXTRACT_VERSION).length, 0);
   assert.equal(config.headersFor('Invoices').indexOf('extract_version') > config.headersFor('Invoices').indexOf('notes'), true);
 });
+
+test('a link that could not be fetched says why instead of looking like a login page', () => {
+  const failed = drive.interpretLinkFetch('https://vendor.example/invoice/7', {
+    status: 0,
+    bytes: [],
+    error: 'Exception: You do not have permission to call UrlFetchApp.fetch.'
+  });
+  assert.equal(failed.action, 'review');
+  assert.equal(
+    failed.note,
+    'invoice behind link: https://vendor.example/invoice/7 (fetch failed: Exception: You do not have permission to call UrlFetchApp.fetch.)'
+  );
+});

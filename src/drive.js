@@ -150,6 +150,9 @@ function linkNeedsLogin_(response) {
  */
 function interpretLinkFetch(url, response, index) {
   var note = 'invoice behind link: ' + url;
+  if (response && response.error) {
+    return { action: 'review', note: note + ' (fetch failed: ' + String(response.error).slice(0, 200) + ')', url: url };
+  }
   if (linkNeedsLogin_(response)) return { action: 'review', note: note, url: url };
   var type = String(response.contentType || '').toLowerCase();
   var pdfType = type.indexOf('application/pdf') >= 0;
@@ -209,12 +212,16 @@ function responsesForMessage_(message) {
     try {
       out[links[i]] = fetchInvoiceLink_(links[i]);
     } catch (error) {
+      var message = error && error.message ? String(error.message) : String(error);
+      // Kept on the row: a missing permission must not look like a login page.
+      if (typeof Logger !== 'undefined' && Logger.log) Logger.log('link fetch failed: %s', message);
       out[links[i]] = {
         status: 0,
         contentType: '',
         finalUrl: '',
         bytes: [],
-        bodyText: error && error.message ? String(error.message) : ''
+        bodyText: '',
+        error: message || 'unknown error'
       };
     }
   }

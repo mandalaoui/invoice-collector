@@ -23,6 +23,8 @@ test('manifest can open Docs and still use Drive', () => {
   assert.ok(scopes.includes('https://www.googleapis.com/auth/drive'));
   assert.ok(scopes.includes('https://www.googleapis.com/auth/spreadsheets'));
   assert.ok(scopes.includes('https://www.googleapis.com/auth/gmail.modify'));
+  // UrlFetchApp needs this scope once oauthScopes is listed by hand.
+  assert.ok(scopes.includes('https://www.googleapis.com/auth/script.external_request'));
   const drive = manifest.dependencies.enabledAdvancedServices.find(
     (service) => service.serviceId === 'drive'
   );
