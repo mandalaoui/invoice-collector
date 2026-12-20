@@ -166,7 +166,8 @@ function buildRunLogRow(entry) {
     source.errors == null ? '' : source.errors,
     source.status == null ? '' : source.status,
     source.cursor == null ? '' : source.cursor,
-    source.coverage == null ? '' : source.coverage
+    source.coverage == null ? '' : source.coverage,
+    source.mailbox == null ? '' : source.mailbox
   ];
 }
 

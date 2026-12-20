@@ -28,7 +28,8 @@ var INVOICE_HEADERS = [
   'confidence',
   'status',
   'notes',
-  'extract_version'
+  'extract_version',
+  'mailbox'
 ];
 
 var RUN_LOG_HEADERS = [
@@ -41,7 +42,8 @@ var RUN_LOG_HEADERS = [
   'errors',
   'status',
   'cursor',
-  'coverage'
+  'coverage',
+  'mailbox'
 ];
 
 /** Previous one-line default. Setup replaces only this exact cell. */
@@ -118,6 +120,7 @@ var SETTINGS_HEADERS = ['key', 'value', 'note'];
 /** Keys whose Settings values are one entry per line. */
 var LIST_SETTING_KEYS = {
   search_queries: true,
+  mailboxes: true,
   vendor_whitelist: true,
   keywords_doc_type: true,
   keywords_total: true,
@@ -151,6 +154,12 @@ var SETTINGS_FIELDS = [
     value: '',
     type: 'lines',
     note: 'One sender email or domain per line.'
+  },
+  {
+    key: 'mailboxes',
+    value: '',
+    type: 'lines',
+    note: 'Office mailboxes to collect, one address per line. Empty: only the mailbox that installed the script. Each person connects once with the connect link; owner_email makes the one pack.'
   },
   {
     key: 'keywords_doc_type',
@@ -321,6 +330,7 @@ var SETTINGS_FIELDS = [
 
 var USER_INPUT_KEYS = {
   month: true,
+  mailboxes: true,
   vendor_whitelist: true,
   allocation_threshold: true,
   invoices_folder_id: true,

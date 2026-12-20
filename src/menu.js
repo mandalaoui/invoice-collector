@@ -13,7 +13,8 @@ function collectorMenuItems() {
     { label: 'Turn monthly trigger off', fn: 'turnMonthlyTriggerOff' },
     { label: 'Export OCR text', fn: 'exportOcrText' },
     { label: 'Reset month (re-run)', fn: 'resetMonth' },
-    { label: 'Diagnose', fn: 'diagnoseMonth' }
+    { label: 'Diagnose', fn: 'diagnoseMonth' },
+    { label: 'Mailbox status', fn: 'showMailboxStatus' }
   ];
 }
 
@@ -33,6 +34,8 @@ function runThisMonth() {
   var result = runMonthlyJob();
   var note = '';
   if (result && result.busy) note = 'Another run is in progress. This one will start again in about a minute.';
+  if (result && result.collected) note = 'This mailbox is collected. The owner\'s run makes the pack.';
+  if (result && result.waiting) note = 'Waiting for: ' + result.waiting.join(', ') + '. Checking again every hour.';
   if (result && result.partial) {
     note = 'Saved ' + result.messages + ' messages. ' + result.remaining +
       ' are left; the next batch starts in about a minute. The draft is made when the month is done.';
@@ -116,7 +119,7 @@ function testRun() {
     if (!limited.length) throw noInvoicesError_(collected.month || month, collected);
     var summary = summarizeMonth(limited);
     var pdf = createMergedInvoicePdf(limited, month, { name: testRunPdfName(month) });
-    var folder = DriveApp.getFolderById(config.invoices_folder_id);
+    var folder = ensureMonthFolder(config.invoices_folder_id, month);
     var savedDraft = draftMonthlyPack(summary, month, {
       folderUrl: folder.getUrl(),
       sheetUrl: openCollectorSpreadsheet_().getUrl(),
@@ -175,7 +178,7 @@ function exportOcrText() {
   var config = getConfig();
   var month = resolveCollectMonth(config.month, todayYmd_());
   if (!config.invoices_folder_id) throw new Error('invoices_folder_id is empty');
-  var monthFolder = DriveApp.getFolderById(config.invoices_folder_id);
+  var monthFolder = ensureMonthFolder(config.invoices_folder_id, month);
   var parents = monthFolder.getParents();
   var parent = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
   var folder = childFolder_(parent, exportOcrFolderName(month));

@@ -151,7 +151,7 @@ test('an existing identical file is kept and a different file is a conflict', ()
   );
 });
 
-test('the month folder is Invoices/2026-11', () => {
+test('the month folder is Invoices/2026-11, and the next month goes next to it', () => {
   assert.deepEqual(drive.chooseSaveFolder(null, '2026-11'), {
     action: 'create',
     parentName: 'Invoices',
@@ -161,7 +161,16 @@ test('the month folder is Invoices/2026-11', () => {
     action: 'use',
     id: 'abc'
   });
-  assert.equal(drive.chooseSaveFolder({ id: 'abc', name: 'Invoices' }, '2026-11').action, 'reject');
+  assert.deepEqual(drive.chooseSaveFolder({ id: 'root', name: 'Invoices' }, '2026-11'), {
+    action: 'child',
+    id: 'root',
+    monthName: '2026-11'
+  });
+  assert.deepEqual(drive.chooseSaveFolder({ id: 'nov', name: '2026-11' }, '2026-12'), {
+    action: 'sibling',
+    id: 'nov',
+    monthName: '2026-12'
+  });
 });
 
 test('fixture file counts skip the merged pdf and the test-run pdf', () => {

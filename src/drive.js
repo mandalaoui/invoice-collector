@@ -562,10 +562,13 @@ function chooseSaveFolder(existing, month) {
   if (!existing || !existing.id) {
     return { action: 'create', parentName: 'Invoices', monthName: month };
   }
-  if (existing.name !== month) {
-    return { action: 'reject', name: existing.name || '' };
+  if (existing.name === month) return { action: 'use', id: existing.id };
+  // Settings keeps the last month's folder: the new month sits next to it.
+  if (/^\d{4}-\d{2}$/.test(existing.name || '')) {
+    return { action: 'sibling', id: existing.id, monthName: month };
   }
-  return { action: 'use', id: existing.id };
+  // Any other name is the Invoices folder itself: the month goes inside it.
+  return { action: 'child', id: existing.id, monthName: month };
 }
 
 /**
@@ -618,8 +621,9 @@ function childFolder_(parent, name) {
 }
 
 /**
- * Uses invoices_folder_id when it already is the YYYY-MM folder.
- * Otherwise creates My Drive/Invoices/YYYY-MM.
+ * invoices_folder_id may be the Invoices folder or a YYYY-MM folder in it.
+ * Returns the folder for `month` there, making it when needed. With no id,
+ * creates My Drive/Invoices/YYYY-MM.
  * @param {string} existingId
  * @param {string} month
  * @return {GoogleAppsScript.Drive.Folder}
@@ -629,16 +633,13 @@ function ensureMonthFolder(existingId, month) {
     existingId ? { id: existingId, name: DriveApp.getFolderById(existingId).getName() } : null,
     month
   );
-  if (choice.action === 'reject') {
-    throw new Error(
-      'Settings invoices_folder_id points at "' +
-        choice.name +
-        '". Clear that cell, or set it to the Invoices/' +
-        month +
-        ' folder.'
-    );
-  }
   if (choice.action === 'use') return DriveApp.getFolderById(choice.id);
+  if (choice.action === 'child') return childFolder_(DriveApp.getFolderById(choice.id), choice.monthName);
+  if (choice.action === 'sibling') {
+    var parents = DriveApp.getFolderById(choice.id).getParents();
+    if (!parents.hasNext()) throw new Error('the folder in invoices_folder_id has no parent folder');
+    return childFolder_(parents.next(), choice.monthName);
+  }
   var invoices = childFolder_(DriveApp.getRootFolder(), choice.parentName);
   return childFolder_(invoices, choice.monthName);
 }

@@ -43,3 +43,11 @@
 - [x] 7.2 A new invoice in a thread that already has `invoices/processed` is collected. A thread is labeled only when every planned message in it is done. ✅
 - [x] 7.3 REVIEW and DUPLICATE rows say why in `notes`. ✅
 - [x] 7.4 Manifest asks for `script.external_request`, so invoice links can be fetched. A fetch error is written into the row's note. ✅ Existing copies must approve the new permission once.
+
+## Phase 8 — Several mailboxes, one pack (2026-12-20)
+- [x] 8.1 Settings `mailboxes`, column `mailbox` in `Invoices` and `RunLog`. Empty list works as before. ✅
+- [x] 8.2 Each listed mailbox collects itself under its own trigger. The owner publishes one pack once all have collected; rechecks hourly, error mail after 24 hours. ✅
+- [x] 8.3 Connect page (web app, runs as the person) and **Mailbox status** in the menu. ✅
+- [x] 8.4 The month folder is found from the `Invoices` folder or from last month's folder, so the next month no longer fails. ✅
+Checked by unit tests and `testMultiMailbox()`; not yet run with a second real mailbox.
+

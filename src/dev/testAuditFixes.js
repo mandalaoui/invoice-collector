@@ -22,7 +22,7 @@ function continueTriggerCount_() {
 
 function testAuditFixes() {
   var results = [];
-  var props = PropertiesService.getScriptProperties();
+  var props = PropertiesService.getUserProperties();
   var savedProgress = props.getProperty(MONTHLY_PROGRESS_PROPERTY);
   var hadContinue = 0;
   var detail = '';

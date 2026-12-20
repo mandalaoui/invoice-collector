@@ -1297,8 +1297,7 @@ function writeMonthlySummary(rows, month) {
 function createMergedInvoicePdf(rows, month, options) {
   var folderId = getConfig().invoices_folder_id;
   if (!folderId) throw new Error('invoices_folder_id is empty');
-  var folder = DriveApp.getFolderById(folderId);
-  if (folder.getName() !== month) throw new Error('invoices folder is "' + folder.getName() + '"');
+  var folder = ensureMonthFolder(folderId, month);
   var selected = selectMergeFiles(rowsForMonth(rows, month));
   var copies = [];
   var before = [];

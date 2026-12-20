@@ -20,7 +20,7 @@ Read `docs/SPEC.md` for behavior, `docs/TASKS.md` for the current task, and `doc
 5. **Idempotent runs.** Running twice on the same month must not create duplicates (use Gmail labels + message IDs).
 
 ## Code conventions
-- Small modules, one responsibility each: `gmail.js`, `drive.js`, `ocr.js`, `extract.js`, `sheet.js`, `report.js`, `draft.js`, `config.js`, `main.js`.
+- Small modules, one responsibility each: `gmail.js`, `drive.js`, `ocr.js`, `extract.js`, `sheet.js`, `report.js`, `draft.js`, `config.js`, `main.js`, `mailboxes.js`.
 - Pure functions for extraction (input text → fields + confidence) so they are testable without Google services.
 - All rules/keywords/vendors read from `Settings` sheet, not hard-coded.
 - Every run writes a row to `RunLog` (start, end, counts, errors, mode).

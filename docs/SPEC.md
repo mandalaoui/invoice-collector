@@ -47,6 +47,9 @@ Once a month, collect all expense invoices/receipts (20–100) from the business
 - **local_ai**: low-confidence docs are exported to a `queue/` Drive folder; a local Python worker (Ollama, Qwen3-VL 8B or Tesseract) extracts fields and writes back to the sheet. No cloud.
 - **compare**: run both on the same month → `Comparison` sheet: per field accuracy vs answer key, time, tokens (Ollama `prompt_eval_count` + `eval_count`), docs needing manual review.
 
+## Several mailboxes
+Settings `mailboxes` lists the office mailboxes to collect. Each person connects once (web app, runs as that person) and gets a monthly trigger that collects only their mailbox into the shared sheet and folder; rows carry `mailbox`. The `owner_email` run makes one summary, one merged PDF and one draft after every listed mailbox has collected the month; it rechecks hourly and mails the owner after 24 hours. Empty `mailboxes` = one mailbox, collect and publish in one run.
+
 ## Sheets (tabs)
 - `Invoices` — one row per document (fields above).
 - `RunLog` — one row per run.

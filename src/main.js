@@ -41,6 +41,22 @@ function clientSourceKey_(plan) {
   return plan.messageId + '#' + String(plan.attachmentIndex);
 }
 
+/**
+ * Rows this mailbox wrote. Rows without a mailbox (one-mailbox installs and
+ * rows saved before mailboxes existed) count for everyone.
+ */
+function rowsOfMailbox(rows, mailbox) {
+  var me = String(mailbox || '').trim().toLowerCase();
+  var list = rows || [];
+  if (!me) return list.slice();
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var owner = String((list[i] && list[i].mailbox) || '').trim().toLowerCase();
+    if (!owner || owner === me) out.push(list[i]);
+  }
+  return out;
+}
+
 /** Message ids that already have a row on the Invoices sheet. */
 function storedMessageIds_(rows) {
   var out = {};
@@ -97,9 +113,13 @@ function readClientSource_(plan) {
   return { bytes: match.getBytes(), mime: match.getContentType() };
 }
 
-function storeClientPlan_(plan, month, settings, existing, folder, config) {
+function storeClientPlan_(plan, month, settings, existing, folder, config, mailbox) {
   var target = folder;
   if (!target) {
+    if (!config.invoices_folder_id && isMultiMailbox(config)) {
+      // Several mailboxes share one folder: never make a private one.
+      throw new Error('invoices_folder_id is empty. The owner runs Install first.');
+    }
     target = ensureMonthFolder(config.invoices_folder_id, month);
     rememberInvoicesFolderId(target.getId());
   }
@@ -121,6 +141,7 @@ function storeClientPlan_(plan, month, settings, existing, folder, config) {
     fields.extract_version = EXTRACT_VERSION;
     if (!fields.source) fields.source = sourceKey;
     fields.file_link = file.getUrl();
+    fields.mailbox = mailbox || '';
   }
   appendInvoiceRows(rows);
   return { folder: target, rows: rows, row: rows[0] };
@@ -144,6 +165,7 @@ function collectClientMonth(config, limit) {
     vendor_whitelist: source.vendor_whitelist
   });
   var zone = Session.getScriptTimeZone() || 'Asia/Jerusalem';
+  var mailbox = isMultiMailbox(source) ? currentMailbox_() : '';
   var existing = readInvoiceRows();
   var searched = readClientMessages(plan.queries, zone);
   var partitioned = partitionCollectMessages(searched.messages, {
@@ -153,7 +175,7 @@ function collectClientMonth(config, limit) {
   });
   var selected = mergeClientMessages(
     partitioned.kept,
-    fetchMessagesById(staleMessageIds(existing, EXTRACT_VERSION), zone)
+    fetchMessagesById(staleMessageIds(rowsOfMailbox(existing, mailbox), EXTRACT_VERSION), zone)
   );
   var skipped = partitioned.skipped;
   var keptLine = 'gmail kept=' + selected.length + ' month=' + plan.month;
@@ -204,6 +226,7 @@ function collectClientMonth(config, limit) {
       if (!rowAlreadyStored_(existing, key)) {
         var row = item.fields || {};
         row.extract_version = EXTRACT_VERSION;
+        row.mailbox = mailbox;
         appendInvoiceRows([row]);
         existing.push(row);
         written++;
@@ -212,7 +235,7 @@ function collectClientMonth(config, limit) {
       continue;
     }
     if (!rowAlreadyStored_(existing, key)) {
-      var stored = storeClientPlan_(item, plan.month, settings, existing, folder, source);
+      var stored = storeClientPlan_(item, plan.month, settings, existing, folder, source, mailbox);
       folder = stored.folder;
       var storedRows = stored.rows || [stored.row];
       var s;
@@ -305,7 +328,8 @@ function monthlyRunState(collected, previous, month) {
 }
 
 function readMonthlyProgress_() {
-  var raw = PropertiesService.getScriptProperties().getProperty(MONTHLY_PROGRESS_PROPERTY);
+  // Per person: with several mailboxes each one runs its own batches.
+  var raw = PropertiesService.getUserProperties().getProperty(MONTHLY_PROGRESS_PROPERTY);
   if (!raw) return null;
   try {
     return JSON.parse(raw);
@@ -315,7 +339,7 @@ function readMonthlyProgress_() {
 }
 
 function writeMonthlyProgress_(progress) {
-  var props = PropertiesService.getScriptProperties();
+  var props = PropertiesService.getUserProperties();
   if (progress) props.setProperty(MONTHLY_PROGRESS_PROPERTY, JSON.stringify(progress));
   else props.deleteProperty(MONTHLY_PROGRESS_PROPERTY);
 }
@@ -363,12 +387,9 @@ function runMonthlyJob() {
   }
 }
 
-function runMonthlyJobLocked_() {
-  var config = getConfig();
-  var month = resolveCollectMonth(config.month, todayYmd_());
-  var started = new Date();
-  var entry = {
-    startedAt: started,
+function newRunLogEntry_(config, mailbox) {
+  return {
+    startedAt: new Date(),
     finishedAt: '',
     mode: config.mode,
     messages: 0,
@@ -377,51 +398,115 @@ function runMonthlyJobLocked_() {
     errors: '',
     status: 'running',
     cursor: '',
-    coverage: ''
+    coverage: '',
+    mailbox: mailbox || ''
   };
+}
+
+function failRunLog_(logRow, entry, error) {
+  var message = error && error.message ? String(error.message) : String(error);
+  entry.finishedAt = new Date();
+  entry.errors = message.slice(0, 500);
+  entry.status = 'error';
+  try {
+    updateRunLog_(logRow, entry);
+  } catch (ignore) {}
+}
+
+/**
+ * One mailbox (empty `mailboxes`): collect, then publish, as before.
+ * Several: a listed mailbox collects only itself; owner_email then publishes
+ * once every listed mailbox has collected the month.
+ */
+function runMonthlyJobLocked_() {
+  var config = getConfig();
+  var month = resolveCollectMonth(config.month, todayYmd_());
+  var me = currentMailbox_();
+  var role = mailboxRole(me, config);
+  if (!role.collects && !role.publishes) {
+    throw new Error(me + ' is not in mailboxes and is not owner_email');
+  }
+  var entry = newRunLogEntry_(config, role.multi ? me : '');
   var logRow = beginRunLog_(entry);
   try {
-    var collected = collectClientMonth(config, {
-      messageLimit: normalizeBatchSize(config.batch_size, 20)
-    });
-    entry.messages = collected.messages || 0;
-    entry.coverage = collected.coverage || '';
-    var state = monthlyRunState(collected, readMonthlyProgress_(), month);
-    if (state === 'stuck') {
-      throw new Error('no progress: ' + collected.remaining + ' messages are still left for ' + month);
+    var collected = null;
+    if (role.collects) {
+      collected = collectClientMonth(config, {
+        messageLimit: normalizeBatchSize(config.batch_size, 20)
+      });
+      entry.messages = collected.messages || 0;
+      entry.coverage = collected.coverage || '';
+      var state = monthlyRunState(collected, readMonthlyProgress_(), month);
+      if (state === 'stuck') {
+        throw new Error('no progress: ' + collected.remaining + ' messages are still left for ' + month);
+      }
+      if (state === 'partial') {
+        writeMonthlyProgress_({ month: month, remaining: collected.remaining });
+        scheduleContinueRun_();
+        entry.finishedAt = new Date();
+        entry.status = 'partial';
+        entry.coverage += '; left ' + collected.remaining + ' messages, next batch in 1 minute';
+        updateRunLog_(logRow, entry);
+        return { month: month, partial: true, messages: entry.messages, remaining: collected.remaining };
+      }
+      writeMonthlyProgress_(null);
+      if (role.multi) markMailboxCollected_(month, me, collected.scanned || 0);
     }
-    if (state === 'partial') {
-      writeMonthlyProgress_({ month: month, remaining: collected.remaining });
-      scheduleContinueRun_();
+    if (!role.publishes) {
       entry.finishedAt = new Date();
-      entry.status = 'partial';
-      entry.coverage += '; left ' + collected.remaining + ' messages, next batch in 1 minute';
+      entry.status = 'collected';
       updateRunLog_(logRow, entry);
-      return { month: month, partial: true, messages: entry.messages, remaining: collected.remaining };
+      return { month: month, collected: true, mailbox: me, messages: entry.messages };
     }
-    writeMonthlyProgress_(null);
-    var result = publishMonth_(config, month, collected);
-    entry.finishedAt = new Date();
-    entry.files = result.pages || 0;
-    entry.rows = result.documents || 0;
-    entry.status = 'ok';
-    updateRunLog_(logRow, entry);
-    return result;
+    return publishStep_(config, month, entry, logRow, collected);
   } catch (error) {
-    var message = error && error.message ? String(error.message) : String(error);
-    entry.finishedAt = new Date();
-    entry.errors = message.slice(0, 500);
-    entry.status = 'error';
-    try {
-      updateRunLog_(logRow, entry);
-    } catch (ignore) {}
+    failRunLog_(logRow, entry, error);
     try {
       // A failed chain starts over on the next run instead of looking stuck.
       writeMonthlyProgress_(null);
     } catch (ignore) {}
-    sendOwnerError_(error, month, config.owner_email);
+    // A collector does not mail from its own mailbox: the owner's run reports
+    // mailboxes that did not finish.
+    if (role.publishes) sendOwnerError_(error, month, config.owner_email);
     throw error;
   }
+}
+
+/**
+ * Publishes the month, or, with several mailboxes, waits an hour at a time
+ * for the ones that did not collect it yet. After PUBLISH_MAX_WAITS the
+ * owner gets an error mail naming them.
+ */
+function publishStep_(config, month, entry, logRow, collected) {
+  var scanned = collected && collected.scanned ? collected.scanned : 0;
+  if (isMultiMailbox(config)) {
+    var states = readCollectedState_();
+    var missing = missingMailboxes(mailboxList(config), states, month);
+    if (missing.length) {
+      var wait = publishWaitStep(readPublishWait_(month), PUBLISH_MAX_WAITS);
+      if (wait.action === 'give_up') {
+        writePublishWait_('', 0);
+        throw new Error('mailboxes did not collect ' + month + ': ' + missing.join(', ') + '. See RunLog.');
+      }
+      writePublishWait_(month, wait.attempts);
+      schedulePublishRetry_();
+      entry.finishedAt = new Date();
+      entry.status = 'waiting';
+      entry.coverage = (entry.coverage ? entry.coverage + '; ' : '') + 'waiting for ' + missing.join(', ');
+      updateRunLog_(logRow, entry);
+      return { month: month, waiting: missing };
+    }
+    writePublishWait_('', 0);
+    removePublishRetryTriggers_();
+    scanned = scannedForMonth(states, month);
+  }
+  var result = publishMonth_(config, month, { scanned: scanned });
+  entry.finishedAt = new Date();
+  entry.files = result.pages || 0;
+  entry.rows = result.documents || 0;
+  entry.status = 'ok';
+  updateRunLog_(logRow, entry);
+  return result;
 }
 
 function publishMonth_(config, month, collected) {
@@ -431,7 +516,7 @@ function publishMonth_(config, month, collected) {
   if (answers.length) writeAccuracyReport(invoices, answers);
   var summary = writeMonthlySummary(invoices, month);
   var pdf = createMergedInvoicePdf(invoices, month);
-  var folder = DriveApp.getFolderById(config.invoices_folder_id);
+  var folder = ensureMonthFolder(config.invoices_folder_id, month);
   var saved = draftMonthlyPack(summary, month, {
     folderUrl: folder.getUrl(),
     sheetUrl: openCollectorSpreadsheet_().getUrl(),
@@ -514,6 +599,7 @@ if (typeof module !== 'undefined') {
     splitStoredPlans: splitStoredPlans,
     remainingMessageCount: remainingMessageCount,
     monthlyRunState: monthlyRunState,
+    rowsOfMailbox: rowsOfMailbox,
     buildOwnerErrorMail: buildOwnerErrorMail,
     ownerErrorRecipient: ownerErrorRecipient
   };

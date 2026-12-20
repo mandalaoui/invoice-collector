@@ -9,7 +9,7 @@ test('the sheet menu exposes install, run, test, and the trigger', () => {
   const items = menu.collectorMenuItems();
   assert.deepEqual(
     items.map((item) => item.fn),
-    ['install', 'runThisMonth', 'testRun', 'turnMonthlyTriggerOn', 'turnMonthlyTriggerOff', 'exportOcrText', 'resetMonth', 'diagnoseMonth']
+    ['install', 'runThisMonth', 'testRun', 'turnMonthlyTriggerOn', 'turnMonthlyTriggerOff', 'exportOcrText', 'resetMonth', 'diagnoseMonth', 'showMailboxStatus']
   );
   assert.equal(items[5].label, 'Export OCR text');
   assert.equal(items[6].label, 'Reset month (re-run)');

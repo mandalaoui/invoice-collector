@@ -144,6 +144,8 @@ function install() {
   var labels = [];
   for (var i = 0; i < names.length; i++) labels.push(ensureGmailLabel_(names[i]));
   var folder = ensureInvoicesRoot_();
+  // Saved so every mailbox writes to this folder, the one the owner shares.
+  if (!getConfig().invoices_folder_id) rememberInvoicesFolderId(folder.id);
   var trigger = ensureMenuTrigger_(ss);
   Logger.log(ss.getUrl());
   return {
