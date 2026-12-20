@@ -396,6 +396,7 @@ function confirmResetMonth_(month, processedLabel, reviewLabel) {
   return answer === ui.Button.OK;
 }
 
+/** Updates search_queries only when it is empty or an old built-in default. */
 function writeSearchQueriesDefault_() {
   var patch = { value: defaultSearchQueriesValue(), note: '' };
   var i;
@@ -407,6 +408,9 @@ function writeSearchQueriesDefault_() {
   var values = sheet.getDataRange().getValues();
   for (i = 0; i < values.length; i++) {
     if (String(values[i][0] || '').trim() !== 'search_queries') continue;
+    var current = values[i][1];
+    // A search the office tuned for itself stays as it is.
+    if (String(current || '').trim() && !isOldDefaultSearch(current)) return String(current);
     sheet.getRange(i + 1, 2).setValue(patch.value);
     sheet.getRange(i + 1, 3).setValue(patch.note);
     return patch.value;
@@ -463,8 +467,8 @@ function deleteMonthInvoiceRows_(month) {
 }
 
 /**
- * Confirms, then clears this month's collector labels and Invoices rows
- * and restores the default search queries. Does not change Drive files
+ * Confirms, then clears this month's collector labels and Invoices rows.
+ * Updates search_queries only if it still holds an old default. Does not change Drive files
  * or Gmail message content.
  */
 function resetMonth() {

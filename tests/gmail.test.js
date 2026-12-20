@@ -78,10 +78,12 @@ test('client query builder keeps Settings text and does not add fixture filters'
   assert.equal(plan.queries.length, 3);
   assert.equal(plan.queries[0].startsWith('(has:attachment '), true);
   assert.equal(plan.queries[1].includes('has:attachment'), false);
-  assert.match(plan.queries[2], /^\(has:attachment \(filename:pdf OR filename:jpg OR filename:png\)\) /);
+  assert.match(plan.queries[2], /^\(has:attachment \(filename:pdf OR filename:jpg OR filename:png\) -from:me\) /);
   assert.match(query, /after:2026\/10\/31 before:2026\/12\/01/);
   assert.equal(gmail.formatGmailQueryLog(query, 1), 'gmail query=' + query + ' count=1');
-  assert.equal(plan.queries[0].includes('from:me'), false);
+  // Client runs never require from:me (that is the dev fixture filter); -from:me only leaves out sent mail.
+  plan.queries.forEach((q) => assert.doesNotMatch(q, /(^|[\s(])from:me/));
+  assert.equal(plan.queries[0].includes('-from:me'), true);
   const coverage = gmail.formatRunCoverage([4, 2, 9], { 'outside month': 1, 'processed label': 2 }, 11);
   assert.equal(
     coverage,

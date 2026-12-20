@@ -21,7 +21,10 @@ function normalizeMailbox(email) {
 
 /** Listed mailboxes, lower case, once each, in Settings order. */
 function mailboxList(config) {
-  var list = (config && config.mailboxes) || [];
+  var lines = (config && config.mailboxes) || [];
+  // One per line, or several on a line split by commas, semicolons or spaces.
+  var list = [];
+  for (var n = 0; n < lines.length; n++) list = list.concat(String(lines[n] || '').split(/[,;\s]+/));
   var out = [];
   var seen = {};
   for (var i = 0; i < list.length; i++) {

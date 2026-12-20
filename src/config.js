@@ -56,6 +56,26 @@ var PREVIOUS_SEARCH_QUERIES = [
   'has:attachment (filename:pdf OR filename:jpg OR filename:png)'
 ].join('\n');
 
+/**
+ * Coverage v2 default. Its "סה\"כ" term made Gmail return nothing for the
+ * whole body line, and it also collected mail the mailbox itself sent.
+ * Setup and Reset month replace only this exact cell.
+ */
+var COVERAGE_V2_SEARCH_QUERIES = [
+  'has:attachment (חשבונית OR החשבונית OR חשבוניתך OR לחשבונית OR קבלה OR הקבלה OR קבלתך OR invoice OR receipt OR billing OR subscription OR renews OR payment OR "order confirmation" OR הזמנה OR תשלום)',
+  '(חשבונית OR החשבונית OR חשבוניתך OR לחשבונית OR קבלה OR הקבלה OR קבלתך OR invoice OR receipt OR billing OR subscription OR renews OR payment OR "order confirmation" OR הזמנה OR תשלום OR "סה\\"כ לתשלום" OR "total due" OR "amount due")',
+  'has:attachment (filename:pdf OR filename:jpg OR filename:png)'
+].join('\n');
+
+/** True when the cell holds one of the old built-in defaults, not a user's own query. */
+function isOldDefaultSearch(value) {
+  return (
+    sameSettingText_(value, LEGACY_SEARCH_QUERIES) ||
+    sameSettingText_(value, PREVIOUS_SEARCH_QUERIES) ||
+    sameSettingText_(value, COVERAGE_V2_SEARCH_QUERIES)
+  );
+}
+
 function quoteSearchTerm_(term) {
   var text = String(term || '').trim();
   if (!text || text.charAt(0) === '"') return text;
@@ -90,11 +110,16 @@ function invoiceSearchGroup_(extra) {
   return '(' + parts.join(' OR ') + ')';
 }
 
+/**
+ * Gmail search has no backslash escape: a phrase with \" breaks the whole
+ * line. The Hebrew gershayim (״) finds סה"כ written with either mark.
+ * -from:me leaves out mail this mailbox sent, such as its own payment demands.
+ */
 function defaultSearchQueriesValue() {
   return [
-    'has:attachment ' + invoiceSearchGroup_([]),
-    invoiceSearchGroup_(['"סה\\"כ לתשלום"', '"total due"', '"amount due"']),
-    'has:attachment (filename:pdf OR filename:jpg OR filename:png)'
+    'has:attachment ' + invoiceSearchGroup_([]) + ' -from:me',
+    invoiceSearchGroup_(['"סה״כ לתשלום"', '"total due"', '"amount due"']) + ' -from:me',
+    'has:attachment (filename:pdf OR filename:jpg OR filename:png) -from:me'
   ].join('\n');
 }
 
@@ -159,7 +184,7 @@ var SETTINGS_FIELDS = [
     key: 'mailboxes',
     value: '',
     type: 'lines',
-    note: 'Office mailboxes to collect, one address per line. Empty: only the mailbox that installed the script. Each person connects once with the connect link; owner_email makes the one pack.'
+    note: 'Office mailboxes to collect, one address per line, or separated by commas. Empty: only the mailbox that installed the script. Each person connects once with the connect link; owner_email makes the one pack.'
   },
   {
     key: 'keywords_doc_type',
@@ -536,10 +561,7 @@ function mergeSettingsGrid(existing) {
     seen[key] = true;
     var keptValue = row.length > 1 && row[1] != null ? row[1] : '';
     var keptNote = row.length > 2 && row[2] != null ? row[2] : '';
-    if (
-      key === 'search_queries' &&
-      (sameSettingText_(keptValue, LEGACY_SEARCH_QUERIES) || sameSettingText_(keptValue, PREVIOUS_SEARCH_QUERIES))
-    ) {
+    if (key === 'search_queries' && isOldDefaultSearch(keptValue)) {
       var replacement = defaultSettingsMap_().search_queries;
       keptValue = replacement.value;
       keptNote = replacement.note;
@@ -588,6 +610,8 @@ if (typeof module !== 'undefined') {
     SETTINGS_FIELDS: SETTINGS_FIELDS,
     LEGACY_SEARCH_QUERIES: LEGACY_SEARCH_QUERIES,
     PREVIOUS_SEARCH_QUERIES: PREVIOUS_SEARCH_QUERIES,
+    COVERAGE_V2_SEARCH_QUERIES: COVERAGE_V2_SEARCH_QUERIES,
+    isOldDefaultSearch: isOldDefaultSearch,
     defaultSearchQueriesValue: defaultSearchQueriesValue,
     USER_INPUT_KEYS: USER_INPUT_KEYS,
     headersFor: headersFor,

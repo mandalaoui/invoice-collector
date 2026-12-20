@@ -24,6 +24,8 @@ test('the mailbox list is trimmed, lower case, and once each', () => {
   assert.equal(field.type, 'lines');
   assert.equal(field.value, '');
   assert.deepEqual(config.getConfig([['mailboxes', 'a@x.example\nb@x.example']]).mailboxes, ['a@x.example', 'b@x.example']);
+  const commas = config.getConfig([['mailboxes', 'A@x.example, b@x.example;c@x.example\nd@x.example']]);
+  assert.deepEqual(mailboxes.mailboxList(commas), ['a@x.example', 'b@x.example', 'c@x.example', 'd@x.example']);
 });
 
 test('with no mailboxes the runner collects and publishes, as before', () => {

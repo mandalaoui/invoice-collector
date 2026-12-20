@@ -33,7 +33,13 @@ test('default searches add Hebrew forms and billing words inside the month windo
   assert.equal(lines[0].startsWith('has:attachment '), true);
   assert.equal(lines[1].includes('has:attachment'), false);
   assert.equal(lines[1].includes('"total due"'), true);
-  assert.equal(lines[2], 'has:attachment (filename:pdf OR filename:jpg OR filename:png)');
+  assert.equal(lines[2], 'has:attachment (filename:pdf OR filename:jpg OR filename:png) -from:me');
+  // Gmail has no \" escape: one such phrase made the whole body line find nothing.
+  lines.forEach((line) => {
+    assert.equal(line.includes('\\"'), false, line);
+    assert.equal(line.endsWith(' -from:me'), true, line);
+  });
+  assert.equal(lines[1].includes('"סה״כ לתשלום"'), true);
   const plan = gmail.buildCollectQueries({
     month: '2026-11',
     today: '2026-11-16',
@@ -50,6 +56,17 @@ test('default searches add Hebrew forms and billing words inside the month windo
     gmail.formatRunCoverage(plan.queries.map((_, index) => index + 1), {}, 6),
     'candidates q1=1 q2=2 q3=3; scanned 6; skipped 0'
   );
+});
+
+test('the broken coverage v2 default is replaced; a tuned search is not', () => {
+  assert.equal(config.COVERAGE_V2_SEARCH_QUERIES.includes('"סה\\"כ לתשלום"'), true);
+  const grid = config.gridForSheet('Settings', [
+    ['key', 'value', 'note'],
+    ['search_queries', config.COVERAGE_V2_SEARCH_QUERIES, 'old']
+  ]);
+  assert.equal(grid.find((row) => row[0] === 'search_queries')[1], config.defaultSearchQueriesValue());
+  assert.equal(config.isOldDefaultSearch(config.defaultSearchQueriesValue()), false);
+  assert.equal(config.isOldDefaultSearch('has:attachment (חשבונית OR קבלה) -from:me'), false);
 });
 
 test('the previous three-line default is replaced and a custom query is kept', () => {

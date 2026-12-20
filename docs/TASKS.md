@@ -50,4 +50,5 @@
 - [x] 8.3 Connect page (web app, runs as the person) and **Mailbox status** in the menu. ✅
 - [x] 8.4 The month folder is found from the `Invoices` folder or from last month's folder, so the next month no longer fails. ✅
 Checked by unit tests and `testMultiMailbox()`; not yet run with a second real mailbox.
+- [x] 8.5 Body search fixed: the default had `"סה\"כ לתשלום"`, and Gmail has no `\"` escape, so the whole body line found nothing. Now `"סה״כ לתשלום"`; every default line ends with `-from:me` so the office's own payment demands are not collected. Setup and Reset month replace that old default, and Reset month no longer overwrites a search the office tuned. `mailboxes` also accepts commas. ✅
 

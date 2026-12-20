@@ -52,6 +52,9 @@ test('reset month asks first and does not change Drive files or Gmail content', 
   assert.equal(actions.includes('deleteThread'), false);
   assert.equal(actions.includes('GmailApp'), false);
   assert.match(source, /defaultSearchQueriesValue\(\)/);
+  // Reset month keeps a search the office tuned; it only replaces old defaults.
+  const write = source.slice(source.indexOf('function writeSearchQueriesDefault_'), source.indexOf('function clearMonthLabels_'));
+  assert.match(write, /isOldDefaultSearch\(current\)/);
   const report = require('../src/report.js');
   assert.deepEqual(
     report.sourcesForMonthReset(
