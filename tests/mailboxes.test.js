@@ -114,6 +114,15 @@ test('the run page escapes the address, fills the month, and has the buttons the
   assert.equal(blocked.includes('runMyMonth'), false);
 });
 
+test('the skill runs and checks with plain-text links; the page is for people', () => {
+  assert.deepEqual(mailboxes.webRequest({ run: '2026-11' }), { kind: 'run', month: '2026-11' });
+  assert.deepEqual(mailboxes.webRequest({ run: 'november' }), { kind: 'bad', month: 'november' });
+  assert.deepEqual(mailboxes.webRequest({ view: 'status' }), { kind: 'status', month: '' });
+  assert.deepEqual(mailboxes.webRequest({ month: '2026-10' }), { kind: 'page', month: '2026-10' });
+  assert.deepEqual(mailboxes.webRequest({ month: 'x' }), { kind: 'page', month: '' });
+  assert.deepEqual(mailboxes.webRequest(undefined), { kind: 'page', month: '' });
+});
+
 test('setup drops the old mailboxes row', () => {
   const grid = config.gridForSheet('Settings', [
     ['key', 'value', 'note'],

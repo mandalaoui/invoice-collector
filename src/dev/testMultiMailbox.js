@@ -55,6 +55,10 @@ function testMultiMailbox() {
     writeLastRun_({ status: 'ok', month: '2026-11', mailbox: me, documents: 2, review: 1, draftUrl: 'https://mail.google.com/x' });
     var lines = myLastRun();
     multiCheck_(results, 'last run lines', lines[0] === 'STATUS=ok' && lines.indexOf('DOCUMENTS=2') > 0, lines.join(' | '));
+    var text = doGet({ parameter: { view: 'status' } }).getContent();
+    multiCheck_(results, '?view=status is plain text', text.indexOf('STATUS=ok') === 0, text.split('\n')[0]);
+    var bad = doGet({ parameter: { run: 'november' } }).getContent();
+    multiCheck_(results, '?run= checks the month', bad.indexOf('STATUS=error') === 0, bad.split('\n')[0]);
 
     Logger.log('testMultiMailbox step 5: pack mailboxes');
     writeSettingValue_('extra_mailboxes', me + ': someone@example.invalid');

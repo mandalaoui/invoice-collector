@@ -140,6 +140,25 @@ function runResultLines(run) {
   return lines;
 }
 
+/**
+ * What a web app request asks for. The page runs inside a Google iframe that
+ * a browser tool cannot read, so the skill uses the plain-text forms:
+ *   ?run=YYYY-MM   run that month now and answer with the result lines
+ *   ?view=status   answer with the last run's result lines
+ * @return {{kind: string, month: string}} kind is run, status, or page
+ */
+function webRequest(params) {
+  var source = params || {};
+  var run = String(source.run || '').trim();
+  if (run) {
+    if (!/^\d{4}-\d{2}$/.test(run)) return { kind: 'bad', month: run };
+    return { kind: 'run', month: run };
+  }
+  if (String(source.view || '').trim() === 'status') return { kind: 'status', month: '' };
+  var month = String(source.month || '').trim();
+  return { kind: 'page', month: /^\d{4}-\d{2}$/.test(month) ? month : '' };
+}
+
 /** One line per connected or collected mailbox, for the menu. */
 function mailboxStatusLines(connected, collected, month) {
   var linked = connected || {};
@@ -304,10 +323,26 @@ function draftUrl_(draftId) {
   }
 }
 
-/** Web app entry. Deploy as: execute as the user accessing, anyone in the domain. ?month=YYYY-MM fills the month. */
+function textOutput_(lines) {
+  return ContentService.createTextOutput(lines.join('\n')).setMimeType(ContentService.MimeType.TEXT);
+}
+
+/**
+ * Web app entry. Deploy as: execute as the user accessing, anyone in the domain.
+ * ?month=YYYY-MM fills the page's month; ?run= and ?view=status answer in plain text.
+ */
 function doGet(e) {
   var email = currentMailbox_();
-  var params = (e && e.parameter) || {};
+  var request = webRequest((e && e.parameter) || {});
+  if (request.kind === 'bad') return textOutput_(['STATUS=error', 'ERROR=month must be YYYY-MM, for example 2026-11']);
+  if (request.kind === 'status') return textOutput_(myLastRun());
+  if (request.kind === 'run') {
+    try {
+      return textOutput_(runMyMonth(request.month));
+    } catch (error) {
+      return textOutput_(runResultLines({ status: 'error', month: request.month, mailbox: email, error: error && error.message ? error.message : error }));
+    }
+  }
   var config = null;
   try {
     config = getConfig();
@@ -316,8 +351,7 @@ function doGet(e) {
   }
   var info = { email: email, noAccess: !config };
   if (config) {
-    var month = String(params.month || '').trim();
-    info.month = /^\d{4}-\d{2}$/.test(month) ? month : resolveCollectMonth(config.month, todayYmd_());
+    info.month = request.month || resolveCollectMonth(config.month, todayYmd_());
     info.connected = listMonthlyTriggers().length > 0;
     info.extras = packMailboxes(email, config).slice(1);
     info.lastRun = readLastRun_();
@@ -414,6 +448,7 @@ if (typeof module !== 'undefined') {
     markCollected: markCollected,
     missingMailboxes: missingMailboxes,
     runResultLines: runResultLines,
+    webRequest: webRequest,
     mailboxStatusLines: mailboxStatusLines,
     runPageHtml: runPageHtml
   };
