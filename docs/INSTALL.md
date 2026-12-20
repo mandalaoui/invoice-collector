@@ -1,5 +1,7 @@
 # Install Invoice Collector
 
+Hebrew translation: `docs/INSTALL.he.md`. Update it when this file changes.
+
 One Google Workspace user runs this inside the company account. Client names, ids, and emails stay in the Settings tab. The script does not send the accountant email. It only creates a Gmail draft.
 
 ## Several people in one domain: one central mailbox
