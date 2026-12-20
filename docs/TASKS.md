@@ -52,4 +52,4 @@
 Checked by unit tests and `testMultiMailbox()`; not yet run with a second real mailbox.
 - [x] 8.5 Body search fixed: the default had `"סה\"כ לתשלום"`, and Gmail has no `\"` escape, so the whole body line found nothing. Now `"סה״כ לתשלום"`; every default line ends with `-from:me` so the office's own payment demands are not collected. Setup and Reset month replace that old default, and Reset month no longer overwrites a search the office tuned. `mailboxes` also accepts commas. ✅
 - [x] 8.6 Each person runs for themselves: their mailbox, their pack (`YYYY-MM_name_merged.pdf`), their draft, duplicates judged within their own rows. `mailboxes` and the owner's wait are replaced by `extra_mailboxes`. The web app is a run page (month, run now, refresh, connect) with a `KEY=value` result for the `eb-invoice-collector` skill. ✅
-
+- [x] 8.7 `?set_extra=a@x,b@x` (or `none`) lets each person set only their own `extra_mailboxes` line from the run link, same domain only; `?view=status` and the answer show `EXTRA=` and `NOT_CONNECTED=` for the skill. ✅

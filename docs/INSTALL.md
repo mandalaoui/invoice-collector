@@ -58,6 +58,8 @@ In Settings, `extra_mailboxes`, one line per person:
 office@example.co.il: elad@example.co.il
 ```
 
+Or let each person set their own line from the run link: `?set_extra=elad@example.co.il,bar@example.co.il` (and `?set_extra=none` to clear it). It changes only the visitor's own line, accepts only addresses of the same domain, and answers with `EXTRA=` and, for extra mailboxes whose owners have not connected their monthly run, `NOT_CONNECTED=`. `?view=status` shows the same lines. The skill does this when asked which mailboxes to include.
+
 The office's pack then also holds Elad's invoices for the month. Elad's mailbox is still read only by Elad's own runs (his run page or his monthly run): that is his permission. If he has not collected the month yet, the result shows `MISSING=elad@...`.
 
 ### After a code update

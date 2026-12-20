@@ -123,6 +123,36 @@ test('the skill runs and checks with plain-text links; the page is for people', 
   assert.deepEqual(mailboxes.webRequest(undefined), { kind: 'page', month: '' });
 });
 
+test('each person sets only their own extra mailboxes line', () => {
+  assert.deepEqual(mailboxes.webRequest({ set_extra: 'a@x.example' }), { kind: 'set_extra', month: '', value: 'a@x.example' });
+  assert.deepEqual(mailboxes.webRequest({ set_extra: '' }).kind, 'set_extra');
+  const me = 'Elad@x.example';
+  assert.deepEqual(mailboxes.parseExtraRequest(' bar@x.example, OFFICE@x.example;bar@x.example elad@x.example ', me), {
+    ok: true,
+    list: ['bar@x.example', 'office@x.example'],
+    error: ''
+  });
+  assert.deepEqual(mailboxes.parseExtraRequest('None', me), { ok: true, list: [], error: '' });
+  assert.equal(mailboxes.parseExtraRequest('', me).ok, false);
+  assert.match(mailboxes.parseExtraRequest('dana@gmail.com', me).error, /only @x\.example/);
+  assert.match(mailboxes.parseExtraRequest('bar', me).error, /not an email/);
+  const cell = 'office@x.example: elad@x.example\nelad@x.example: old@x.example\n\nnote without colon';
+  assert.equal(
+    mailboxes.withExtraMailboxes(cell, me, ['bar@x.example', 'office@x.example']),
+    'office@x.example: elad@x.example\nnote without colon\nelad@x.example: bar@x.example, office@x.example'
+  );
+  assert.equal(mailboxes.withExtraMailboxes(cell, me, []), 'office@x.example: elad@x.example\nnote without colon');
+  assert.equal(mailboxes.withExtraMailboxes('', me, ['bar@x.example']), 'elad@x.example: bar@x.example');
+  const after = config.getConfig([['extra_mailboxes', mailboxes.withExtraMailboxes(cell, me, ['bar@x.example'])]]);
+  assert.deepEqual(mailboxes.packMailboxes(me, after), ['elad@x.example', 'bar@x.example']);
+  assert.deepEqual(mailboxes.packMailboxes('office@x.example', after), ['office@x.example', 'elad@x.example']);
+  assert.deepEqual(mailboxes.extraLines(['bar@x.example', 'office@x.example'], { 'office@x.example': 'at' }), [
+    'EXTRA=bar@x.example,office@x.example',
+    'NOT_CONNECTED=bar@x.example'
+  ]);
+  assert.deepEqual(mailboxes.extraLines([], {}), ['EXTRA=none']);
+});
+
 test('setup drops the old mailboxes row', () => {
   const grid = config.gridForSheet('Settings', [
     ['key', 'value', 'note'],

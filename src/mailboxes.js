@@ -52,6 +52,61 @@ function parseExtraMailboxes(lines) {
   return out;
 }
 
+/**
+ * Reads the `?set_extra=` value: addresses separated by commas, or `none`.
+ * Only mailboxes of the runner's own domain, never the runner, at most 10.
+ * @return {{ok: boolean, list: string[], error: string}}
+ */
+function parseExtraRequest(value, me) {
+  var own = normalizeMailbox(me);
+  var domain = own.slice(own.indexOf('@') + 1);
+  var text = String(value || '').trim();
+  if (!text) return { ok: false, list: [], error: 'set_extra is empty. Give addresses separated by commas, or none.' };
+  if (text.toLowerCase() === 'none') return { ok: true, list: [], error: '' };
+  var parts = text.split(/[,;\s]+/);
+  var list = [];
+  for (var i = 0; i < parts.length; i++) {
+    if (!parts[i]) continue;
+    var email = normalizeMailbox(parts[i]);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, list: [], error: 'not an email address: ' + parts[i] };
+    if (email.slice(email.indexOf('@') + 1) !== domain) return { ok: false, list: [], error: 'only @' + domain + ' mailboxes: ' + email };
+    if (email !== own && list.indexOf(email) < 0) list.push(email);
+  }
+  if (list.length > 10) return { ok: false, list: [], error: 'at most 10 extra mailboxes' };
+  return { ok: true, list: list, error: '' };
+}
+
+/**
+ * The extra_mailboxes cell after `me` sets their own line. Other people's
+ * lines stay exactly as they were. An empty list removes `me`'s line.
+ * @return {string}
+ */
+function withExtraMailboxes(cell, me, extras) {
+  var own = normalizeMailbox(me);
+  var lines = String(cell || '').split(/\r?\n/);
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    var colon = line.indexOf(':');
+    var person = colon < 0 ? '' : addressesIn_(line.slice(0, colon))[0];
+    if (person === own) continue;
+    if (String(line).trim()) out.push(line);
+  }
+  if (extras && extras.length) out.push(own + ': ' + extras.join(', '));
+  return out.join('\n');
+}
+
+/** EXTRA= and NOT_CONNECTED= lines for the skill. */
+function extraLines(extras, connected) {
+  var list = extras || [];
+  var state = connected || {};
+  var off = [];
+  for (var i = 0; i < list.length; i++) if (!state[list[i]]) off.push(list[i]);
+  var lines = ['EXTRA=' + (list.length ? list.join(',') : 'none')];
+  if (off.length) lines.push('NOT_CONNECTED=' + off.join(','));
+  return lines;
+}
+
 /** The mailboxes in `me`'s pack: their own first, then their extras. */
 function packMailboxes(me, config) {
   var own = normalizeMailbox(me);
@@ -145,10 +200,14 @@ function runResultLines(run) {
  * a browser tool cannot read, so the skill uses the plain-text forms:
  *   ?run=YYYY-MM   run that month now and answer with the result lines
  *   ?view=status   answer with the last run's result lines
- * @return {{kind: string, month: string}} kind is run, status, or page
+ *   ?set_extra=a@x,b@x   set the runner's own extra mailboxes (none clears)
+ * @return {{kind: string, month: string, value?: string}} kind is run, status, set_extra, or page
  */
 function webRequest(params) {
   var source = params || {};
+  if (Object.prototype.hasOwnProperty.call(source, 'set_extra')) {
+    return { kind: 'set_extra', month: '', value: String(source.set_extra || '') };
+  }
   var run = String(source.run || '').trim();
   if (run) {
     if (!/^\d{4}-\d{2}$/.test(run)) return { kind: 'bad', month: run };
@@ -335,7 +394,22 @@ function doGet(e) {
   var email = currentMailbox_();
   var request = webRequest((e && e.parameter) || {});
   if (request.kind === 'bad') return textOutput_(['STATUS=error', 'ERROR=month must be YYYY-MM, for example 2026-11']);
-  if (request.kind === 'status') return textOutput_(myLastRun());
+  if (request.kind === 'status') {
+    var status = myLastRun();
+    try {
+      status = status.concat(extraLines(packMailboxes(email, getConfig()).slice(1), readConnectedState_()));
+    } catch (ignore) {
+      // No access to the sheet: the run lines say so.
+    }
+    return textOutput_(status);
+  }
+  if (request.kind === 'set_extra') {
+    try {
+      return textOutput_(setMyExtraMailboxes(request.value));
+    } catch (error) {
+      return textOutput_(['STATUS=error', 'ERROR=' + String(error && error.message ? error.message : error).replace(/\s+/g, ' ')]);
+    }
+  }
   if (request.kind === 'run') {
     try {
       return textOutput_(runMyMonth(request.month));
@@ -391,6 +465,29 @@ function runMyMonth(month) {
     // The run already wrote the error to RunLog and to LAST_RUN.
   }
   return runResultLines(readLastRun_());
+}
+
+/**
+ * Sets the visitor's own line in Settings extra_mailboxes. Nobody can change
+ * another person's line. The extra mailboxes are still read only by their
+ * owners' own runs; this only adds their collected rows to this person's pack.
+ * @return {string[]} result lines
+ */
+function setMyExtraMailboxes(value) {
+  var me = currentMailbox_();
+  var request = parseExtraRequest(value, me);
+  if (!request.ok) throw new Error(request.error);
+  checkSharedAccess_();
+  var sheet = openCollectorSpreadsheet_().getSheetByName('Settings');
+  var values = sheet.getDataRange().getValues();
+  for (var i = 0; i < values.length; i++) {
+    if (String(values[i][0] || '').trim() !== 'extra_mailboxes') continue;
+    sheet.getRange(i + 1, 2).setValue(withExtraMailboxes(values[i][1], me, request.list));
+    SpreadsheetApp.flush();
+    var saved = packMailboxes(me, getConfig()).slice(1);
+    return ['STATUS=ok', 'MAILBOX=' + me].concat(extraLines(saved, readConnectedState_()));
+  }
+  throw new Error('Settings is missing extra_mailboxes. The owner runs Invoice Collector → Install.');
 }
 
 /** Run page: the last run, to check on a run that continues in batches. */
@@ -449,6 +546,9 @@ if (typeof module !== 'undefined') {
     missingMailboxes: missingMailboxes,
     runResultLines: runResultLines,
     webRequest: webRequest,
+    parseExtraRequest: parseExtraRequest,
+    withExtraMailboxes: withExtraMailboxes,
+    extraLines: extraLines,
     mailboxStatusLines: mailboxStatusLines,
     runPageHtml: runPageHtml
   };

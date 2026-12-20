@@ -48,7 +48,7 @@ Once a month, collect all expense invoices/receipts (20–100) from the business
 - **compare**: run both on the same month → `Comparison` sheet: per field accuracy vs answer key, time, tokens (Ollama `prompt_eval_count` + `eval_count`), docs needing manual review.
 
 ## Several people
-Whoever runs (menu, own monthly trigger, or the web app run page, which runs as the visitor) has their own mailbox read and gets the draft in their own Gmail. Rows carry `mailbox`; each pack holds only the runner's rows, plus mailboxes Settings `extra_mailboxes` adds for them (`person: other, other`). An extra mailbox is read only by its owner's own runs. The run page takes a month (default: previous) and shows a `KEY=value` result (STATUS, DOCUMENTS, REVIEW, DRAFT_URL, PDF_URL, MISSING, ERROR) for the `eb-invoice-collector` skill.
+Whoever runs (menu, own monthly trigger, or the web app run page, which runs as the visitor) has their own mailbox read and gets the draft in their own Gmail. Rows carry `mailbox`; each pack holds only the runner's rows, plus mailboxes Settings `extra_mailboxes` adds for them (`person: other, other`). An extra mailbox is read only by its owner's own runs. `?set_extra=a@x,b@x` (or `none`) sets only the visitor's own line, same domain only. The run page takes a month (default: previous) and shows a `KEY=value` result (STATUS, DOCUMENTS, REVIEW, DRAFT_URL, PDF_URL, MISSING, ERROR) for the `eb-invoice-collector` skill.
 
 ## Sheets (tabs)
 - `Invoices` — one row per document (fields above).

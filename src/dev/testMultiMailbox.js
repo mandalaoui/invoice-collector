@@ -6,6 +6,7 @@
  * 3. The run page renders for this account with the month and the run button.
  * 4. LAST_RUN round-trips into the KEY=value lines the skill reads.
  * 5. This person's pack mailboxes start with their own address.
+ * 6. ?set_extra= sets only this person's line; none removes it; other domains are refused.
  * Every setting, trigger, and property it touches is put back.
  * Reads no mail, saves no file, makes no draft, sends nothing.
  */
@@ -64,6 +65,19 @@ function testMultiMailbox() {
     writeSettingValue_('extra_mailboxes', me + ': someone@example.invalid');
     var pack = packMailboxes(me, getConfig());
     multiCheck_(results, 'own mailbox first, then the extra', pack[0] === me && pack[1] === 'someone@example.invalid', pack.join(', '));
+
+    Logger.log('testMultiMailbox step 6: ?set_extra=');
+    writeSettingValue_('extra_mailboxes', 'other@example.invalid: x@example.invalid');
+    var extra = 'test-extra@' + me.slice(me.indexOf('@') + 1);
+    var set = doGet({ parameter: { set_extra: extra } }).getContent();
+    var cell = String(readSettingValue_('extra_mailboxes').value);
+    multiCheck_(results, '?set_extra= adds this person\'s line', set.indexOf('STATUS=ok') === 0 && set.indexOf('EXTRA=' + extra) > 0, set.replace(/\n/g, ' | '));
+    multiCheck_(results, 'other lines are kept', cell.indexOf('other@example.invalid: x@example.invalid') === 0 && cell.indexOf(me + ': ' + extra) > 0, cell);
+    multiCheck_(results, 'status shows EXTRA=', doGet({ parameter: { view: 'status' } }).getContent().indexOf('EXTRA=' + extra) > 0);
+    var refused = doGet({ parameter: { set_extra: 'someone@gmail.com' } }).getContent();
+    multiCheck_(results, 'another domain is refused', refused.indexOf('STATUS=error') === 0, refused.split('\n')[1]);
+    doGet({ parameter: { set_extra: 'none' } });
+    multiCheck_(results, 'none removes the line', String(readSettingValue_('extra_mailboxes').value) === 'other@example.invalid: x@example.invalid');
   } catch (error) {
     multiCheck_(results, 'unexpected error', false, String(error && error.message ? error.message : error));
   } finally {
