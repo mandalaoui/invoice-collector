@@ -37,3 +37,9 @@
 - [x] 6.2 Sheet menu: Install / Run this month / Test run (draft to me) / trigger on / off. Test run is a limited batch and never sends. ✅
 - [x] 6.3 `docs/INSTALL.md` for a Workspace user, including admin checks and the Advanced Drive service. ✅
 - [x] 6.4 Production `clasp push` excludes `src/dev`. `testPhase6` covers the menu, a second install, and a self-addressed draft. ✅
+
+## Phase 7 — Audit fixes (2026-12-20)
+- [x] 7.1 A month larger than `batch_size` continues by itself (RunLog `partial`, next batch in 1 minute). Summary, PDF and draft only when nothing is left. A run that does not move forward fails with an owner mail. ✅
+- [x] 7.2 A new invoice in a thread that already has `invoices/processed` is collected. A thread is labeled only when every planned message in it is done. ✅
+- [x] 7.3 REVIEW and DUPLICATE rows say why in `notes`. ✅
+- [x] 7.4 Manifest asks for `script.external_request`, so invoice links can be fetched. A fetch error is written into the row's note. ✅ Existing copies must approve the new permission once.
