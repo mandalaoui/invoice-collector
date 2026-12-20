@@ -2,9 +2,48 @@
 
 One Google Workspace user runs this inside the company account. Client names, ids, and emails stay in the Settings tab. The script does not send the accountant email. It only creates a Gmail draft.
 
+## Several people in one domain: one central mailbox
+
+The script reads only the Gmail of the account that installs it. When several people in the same Workspace domain receive invoices, install it once, on one central mailbox, and have a copy of every invoice delivered there. The result is one sheet, one Drive folder, and one draft to the accountant. Nobody else installs or runs anything.
+
+### 1. Pick the mailbox
+
+- It must be a user with its own Gmail mailbox (a Workspace license). A Google Group does not work: the script cannot read a group's mail.
+- An existing shared office mailbox works and needs no new license.
+- Do every step in this file signed in as that mailbox.
+
+### 2. Copy invoices to it (admin, once)
+
+Recommended: one content compliance rule. Employees change nothing and still get their mail as before.
+
+1. Admin console → **Apps → Google Workspace → Gmail → Compliance → Content compliance → Configure**.
+2. Apply it to the organizational unit of the people whose invoices are collected (or the top unit for everyone).
+3. **Email messages to affect:** Inbound. Also tick Internal - receiving if invoices are sent from inside the domain.
+4. **Expressions:** If ANY of the following match. Add expressions that describe invoice mail, for example the words `חשבונית`, `קבלה`, `invoice`, `receipt` in the subject or body. Keep them narrow.
+5. **Also deliver to:** tick **Add more recipients** and add the central mailbox. Leave the normal delivery as it is.
+6. Save. Admin changes can take a while to apply.
+
+The central mailbox gets a copy of the original message, so the vendor stays the sender.
+
+Privacy: the rule copies every message that matches, personal mail included. Keep the expressions narrow and tell the employees that the rule exists. Everything stays inside the company Workspace.
+
+Other way: a Gmail filter per person with **Forward it to** the central mailbox. The admin must allow automatic forwarding first (it can be limited to internal addresses), Gmail asks the central mailbox to confirm the address once, and every person sets up their own filter. Whether the admin setting covers these filters was not checked: try it with one person before relying on it.
+
+### 3. Check it with one mail
+
+1. Have one person receive an invoice PDF from an outside address.
+2. In the central mailbox, open the copy. The From line must show the vendor, not the employee. If it shows the employee, `vendor_whitelist` cannot match by sender, and the vendor is read from the document only.
+3. After install (below), run **Test run (draft to me)** and check the row in `Invoices`.
+
+### What changes in a run
+
+- No code change.
+- An invoice that reached two people arrives twice. The second copy is marked `DUPLICATE` and is left out of the merged PDF and the summary. A document with no document number is not caught this way: check the month for the same file twice.
+- Share the spreadsheet and the `Invoices` folder with the people who need to see them.
+
 ## Copy the code
 
-Use a browser profile that is signed in to the client account only. Another signed-in account can make Apps Script save and run as the wrong user.
+Use a browser profile that is signed in to the client account only (the central mailbox, when you use one). Another signed-in account can make Apps Script save and run as the wrong user.
 
 1. On the machine with this repo, run `npm run build:client`. It writes `dist/Code.gs` and `dist/appsscript.json`. Nothing under `src/dev` is included.
 2. In that browser profile, open script.google.com and create a project.
