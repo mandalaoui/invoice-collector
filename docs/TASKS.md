@@ -20,7 +20,7 @@
 ## Phase 3 — Real month (tuning)
 - [x] 3.1 Fill `AnswerKey` manually for last month (steps in `docs/INSTALL.md`, rows pair by `source`). ✅ November 2026: 7 documents, 100% on every field (checked against the document text; small sample, mostly test documents).
 - [x] 3.2 Accuracy report: compare `Invoices` vs `AnswerKey` per field. Done when: % per field shown. ✅
-- [ ] 3.3 Improve rules in `RULES.md`/Settings until MVP criteria met.
+- [x] 3.3 Improve rules in `RULES.md`/Settings until MVP criteria met. ✅ Skipped by owner's decision. MVP accuracy checked on November 2026 only (7 documents, 100%); run time for 100 documents was not measured.
 
 ## Phase 4 — Output
 - [x] 4.1 Monthly summary + merged PDF (copies only). ✅
