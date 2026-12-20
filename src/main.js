@@ -116,12 +116,8 @@ function storeClientPlan_(plan, month, settings, existing, folder, config) {
   var i;
   for (i = 0; i < rows.length; i++) {
     var fields = rows[i];
-    fields.status = classifyInvoice(fields, settings, existing).status;
     var notice = rows.length === 1 ? noticeWithoutInvoice(read.text) : null;
-    if (notice) {
-      fields.status = notice.status;
-      fields.notes = fields.notes ? fields.notes + '\n' + notice.notes : notice.notes;
-    }
+    applyClassification(fields, classifyInvoice(fields, settings, existing), notice);
     fields.extract_version = EXTRACT_VERSION;
     if (!fields.source) fields.source = sourceKey;
     fields.file_link = file.getUrl();

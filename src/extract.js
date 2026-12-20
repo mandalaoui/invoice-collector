@@ -1210,6 +1210,40 @@ function invoiceRowsFromText(text, config, context, sourceKey) {
   return rows;
 }
 
+function appendNote_(notes, line) {
+  var text = notes == null ? '' : String(notes).trim();
+  var add = String(line || '').trim();
+  if (!add) return text;
+  if (!text) return add;
+  if (text.indexOf(add) >= 0) return text;
+  return text + '\n' + add;
+}
+
+/**
+ * Sets status and notes on one row before it is written. A notice (order or
+ * subscription mail with no invoice) wins over the rule check. Otherwise the
+ * reasons the rules found go to notes, so a REVIEW row says why.
+ * @param {Object} fields
+ * @param {{status: string, reasons: string[]}} decision classifyInvoice() result
+ * @param {{status: string, notes: string}|null} notice noticeWithoutInvoice() result
+ * @return {Object} fields
+ */
+function applyClassification(fields, decision, notice) {
+  var row = fields || {};
+  if (notice) {
+    row.status = notice.status;
+    row.notes = appendNote_(row.notes, notice.notes);
+    return row;
+  }
+  var result = decision || { status: '', reasons: [] };
+  row.status = result.status;
+  var reasons = result.reasons || [];
+  if (reasons.length && result.status !== 'NOT_INVOICE') {
+    row.notes = appendNote_(row.notes, String(result.status).toLowerCase() + ': ' + reasons.join('; '));
+  }
+  return row;
+}
+
 function moneyClose_(left, right, tolerance) {
   var tol = Number(tolerance);
   if (!isFinite(tol)) tol = 1;
@@ -1328,6 +1362,7 @@ if (typeof module !== 'undefined') {
     invoiceRowsFromText: invoiceRowsFromText,
     keywordPages: keywordPages,
     noticeWithoutInvoice: noticeWithoutInvoice,
-    classifyInvoice: classifyInvoice
+    classifyInvoice: classifyInvoice,
+    applyClassification: applyClassification
   };
 }
