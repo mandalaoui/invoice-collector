@@ -41,6 +41,17 @@ function clientSourceKey_(plan) {
   return plan.messageId + '#' + String(plan.attachmentIndex);
 }
 
+/** Message ids that already have a row on the Invoices sheet. */
+function storedMessageIds_(rows) {
+  var out = {};
+  var list = rows || [];
+  for (var i = 0; i < list.length; i++) {
+    var id = messageIdFromSource(list[i] && list[i].source);
+    if (id) out[id] = true;
+  }
+  return out;
+}
+
 function rowAlreadyStored_(rows, sourceKey) {
   var list = rows || [];
   var key = String(sourceKey || '');
@@ -141,7 +152,8 @@ function collectClientMonth(config, limit) {
   var searched = readClientMessages(plan.queries, zone);
   var partitioned = partitionCollectMessages(searched.messages, {
     month: plan.month,
-    processedLabel: source.processed_label
+    processedLabel: source.processed_label,
+    storedMessageIds: storedMessageIds_(existing)
   });
   var selected = mergeClientMessages(
     partitioned.kept,

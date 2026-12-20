@@ -416,7 +416,11 @@ function limitCollectPlans(plans, options) {
   return kept;
 }
 
-/** Threads whose every planned file was included in this run. */
+/**
+ * Threads whose every planned file was included in this run. Adding a label
+ * marks every message in the thread, so a thread with an unfinished message
+ * is left unlabeled until that message is done.
+ */
 function clientThreadsToLabel(allPlans, finishedPlans) {
   var wanted = {};
   var done = {};
@@ -434,16 +438,21 @@ function clientThreadsToLabel(allPlans, finishedPlans) {
     var fid = String(finished[i].messageId || '');
     done[fid] = (done[fid] || 0) + 1;
   }
-  var out = [];
-  var seen = {};
+  var threadOpen = {};
+  var order = [];
   var ids = Object.keys(wanted);
   for (i = 0; i < ids.length; i++) {
-    var messageId = ids[i];
-    if (done[messageId] !== wanted[messageId]) continue;
-    var threadId = String(threadOf[messageId] || '');
-    if (!threadId || seen[threadId]) continue;
-    seen[threadId] = true;
-    out.push(threadId);
+    var threadId = String(threadOf[ids[i]] || '');
+    if (!threadId) continue;
+    if (!Object.prototype.hasOwnProperty.call(threadOpen, threadId)) {
+      threadOpen[threadId] = false;
+      order.push(threadId);
+    }
+    if (done[ids[i]] !== wanted[ids[i]]) threadOpen[threadId] = true;
+  }
+  var out = [];
+  for (i = 0; i < order.length; i++) {
+    if (!threadOpen[order[i]]) out.push(order[i]);
   }
   return out;
 }

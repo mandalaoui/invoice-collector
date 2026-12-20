@@ -495,6 +495,8 @@ function bumpSkip_(skipped, reason) {
 
 /**
  * Same filter as selectCollectMessages, plus a count per skip reason.
+ * options.storedMessageIds (message id -> true) limits the processed-label
+ * skip to messages that already have rows on the sheet.
  * @return {{kept: Array<Object>, skipped: Object<string, number>}}
  */
 function partitionCollectMessages(candidates, options) {
@@ -533,8 +535,13 @@ function partitionCollectMessages(candidates, options) {
       continue;
     }
     if (!source.includeProcessed && hasProcessedLabel_(item.labelNames, source.processedLabel)) {
-      bumpSkip_(skipped, 'processed label');
-      continue;
+      // The label sits on the thread. With storedMessageIds, only a message
+      // already on the sheet is skipped: a new invoice in an old thread stays.
+      var stored = source.storedMessageIds;
+      if (!stored || stored[item.id]) {
+        bumpSkip_(skipped, 'processed label');
+        continue;
+      }
     }
     kept.push(item);
   }
