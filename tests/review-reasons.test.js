@@ -56,6 +56,6 @@ test('a notice wins over the rule check and keeps only its own note', () => {
 test('the client save path writes the reasons, not only the status', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
   const store = source.slice(source.indexOf('function storeClientPlan_'), source.indexOf('function collectClientMonth'));
-  assert.ok(store.includes('applyClassification(fields, classifyInvoice(fields, settings, existing), notice)'));
-  assert.equal(store.includes('classifyInvoice(fields, settings, existing).status'), false);
+  assert.ok(store.includes('applyClassification(fields, classifyInvoice(fields, settings, rowsOfMailbox(existing, mailbox)), notice)'));
+  assert.equal(store.includes(').status'), false);
 });

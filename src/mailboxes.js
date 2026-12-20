@@ -1,59 +1,82 @@
 /**
- * Several office mailboxes, one pack.
- * Each listed mailbox connects once (web app, runs as that person) and gets
- * its own monthly trigger, which collects only that mailbox into the shared
- * sheet and folder. owner_email's run publishes one summary, one merged PDF,
- * and one draft once every listed mailbox has collected the month.
- * With an empty `mailboxes` setting nothing here changes a run.
+ * Each person runs for themselves.
+ * Whoever runs the collector (menu, monthly trigger, or the run page) has
+ * their own mailbox read and gets the draft in their own Gmail. Rows carry
+ * the mailbox they came from, so each pack holds only that person's rows,
+ * plus the rows of extra mailboxes Settings `extra_mailboxes` adds for them.
+ * An extra mailbox is read only by its owner's own runs: connecting is the
+ * owner's permission.
  */
 
 var COLLECTED_STATE_PROPERTY = 'COLLECTED_MAILBOXES';
 var CONNECTED_STATE_PROPERTY = 'CONNECTED_MAILBOXES';
-var PUBLISH_WAIT_PROPERTY = 'PUBLISH_WAIT';
-var PUBLISH_RETRY_HANDLER = 'publishMonthlyJob';
-var PUBLISH_RETRY_MS = 60 * 60 * 1000;
-var PUBLISH_MAX_WAITS = 24;
+var LAST_RUN_PROPERTY = 'LAST_RUN';
 var COLLECTED_KEEP_MONTHS = 6;
 
 function normalizeMailbox(email) {
   return String(email || '').trim().toLowerCase();
 }
 
-/** Listed mailboxes, lower case, once each, in Settings order. */
-function mailboxList(config) {
-  var lines = (config && config.mailboxes) || [];
-  // One per line, or several on a line split by commas, semicolons or spaces.
-  var list = [];
-  for (var n = 0; n < lines.length; n++) list = list.concat(String(lines[n] || '').split(/[,;\s]+/));
+function addressesIn_(text) {
+  var parts = String(text || '').split(/[,;\s]+/);
   var out = [];
-  var seen = {};
-  for (var i = 0; i < list.length; i++) {
-    var email = normalizeMailbox(list[i]);
-    if (email.indexOf('@') < 1 || seen[email]) continue;
-    seen[email] = true;
-    out.push(email);
+  for (var i = 0; i < parts.length; i++) {
+    var email = normalizeMailbox(parts[i]);
+    if (email.indexOf('@') > 0 && out.indexOf(email) < 0) out.push(email);
   }
   return out;
 }
 
-function isMultiMailbox(config) {
-  return mailboxList(config).length > 0;
+/**
+ * Settings extra_mailboxes, one line per person:
+ *   office@x.example: elad@x.example, bar@x.example
+ * @param {string[]} lines
+ * @return {Object} {person: [extra mailboxes]}
+ */
+function parseExtraMailboxes(lines) {
+  var out = {};
+  var list = lines || [];
+  for (var i = 0; i < list.length; i++) {
+    var line = String(list[i] || '');
+    var colon = line.indexOf(':');
+    if (colon < 0) continue;
+    var person = addressesIn_(line.slice(0, colon))[0];
+    if (!person) continue;
+    var extras = addressesIn_(line.slice(colon + 1));
+    var have = out[person] || [];
+    for (var e = 0; e < extras.length; e++) {
+      if (extras[e] !== person && have.indexOf(extras[e]) < 0) have.push(extras[e]);
+    }
+    out[person] = have;
+  }
+  return out;
+}
+
+/** The mailboxes in `me`'s pack: their own first, then their extras. */
+function packMailboxes(me, config) {
+  var own = normalizeMailbox(me);
+  var extras = parseExtraMailboxes((config && config.extra_mailboxes) || [])[own] || [];
+  return [own].concat(extras);
 }
 
 /**
- * One mailbox (empty list): the runner collects and publishes, as before.
- * Several: a listed mailbox collects; owner_email publishes.
- * @return {{multi: boolean, collects: boolean, publishes: boolean}}
+ * Rows of these mailboxes. Rows without a mailbox were saved before rows
+ * carried one; they belong to whoever runs.
  */
-function mailboxRole(me, config) {
-  var list = mailboxList(config);
-  if (!list.length) return { multi: false, collects: true, publishes: true };
-  var email = normalizeMailbox(me);
-  return {
-    multi: true,
-    collects: list.indexOf(email) >= 0,
-    publishes: email !== '' && email === normalizeMailbox(config.owner_email)
-  };
+function rowsForPack(rows, mailboxes) {
+  var keep = mailboxes || [];
+  var out = [];
+  for (var i = 0; i < (rows || []).length; i++) {
+    var owner = normalizeMailbox(rows[i] && rows[i].mailbox);
+    if (!owner || keep.indexOf(owner) >= 0) out.push(rows[i]);
+  }
+  return out;
+}
+
+/** YYYY-MM_name_merged.pdf, so two people's packs never share a file. */
+function mergedPdfNameFor(month, mailbox) {
+  var name = normalizeMailbox(mailbox).split('@')[0].replace(/[^a-z0-9._-]/g, '');
+  return name ? month + '_' + name + '_merged.pdf' : mergedPdfName(month);
 }
 
 /**
@@ -79,7 +102,7 @@ function markCollected(state, month, email, at, scanned) {
   return out;
 }
 
-/** Listed mailboxes that have not collected `month`. */
+/** Mailboxes in `list` that have not collected `month`. */
 function missingMailboxes(list, state, month) {
   var done = (state && state[month]) || {};
   var out = [];
@@ -89,35 +112,46 @@ function missingMailboxes(list, state, month) {
   return out;
 }
 
-/** Messages scanned in `month` across every mailbox that collected it. */
-function scannedForMonth(state, month) {
-  var done = (state && state[month]) || {};
-  var total = 0;
-  var keys = Object.keys(done);
-  for (var i = 0; i < keys.length; i++) total += Number(done[keys[i]] && done[keys[i]].scanned) || 0;
-  return total;
-}
-
 /**
- * The publisher waits an hour at a time for missing mailboxes.
- * @param {number} attempts waits already spent on this month
- * @return {{action: string, attempts: number}} wait, or give_up after max
+ * The result block the run page shows and the skill reads: KEY=value lines.
+ * @param {Object} run {status, month, mailbox, documents, review, draftUrl, pdfUrl, missing, remaining, error, at}
+ * @return {string[]}
  */
-function publishWaitStep(attempts, max) {
-  var used = Number(attempts) || 0;
-  var limit = Number(max) || PUBLISH_MAX_WAITS;
-  if (used >= limit) return { action: 'give_up', attempts: used };
-  return { action: 'wait', attempts: used + 1 };
+function runResultLines(run) {
+  var source = run || {};
+  var lines = ['STATUS=' + (source.status || 'none')];
+  var keys = [
+    ['MONTH', source.month],
+    ['MAILBOX', source.mailbox],
+    ['DOCUMENTS', source.documents],
+    ['REVIEW', source.review],
+    ['REMAINING', source.remaining],
+    ['DRAFT_URL', source.draftUrl],
+    ['PDF_URL', source.pdfUrl],
+    ['MISSING', (source.missing || []).join(', ')],
+    ['ERROR', source.error],
+    ['AT', source.at]
+  ];
+  for (var i = 0; i < keys.length; i++) {
+    var value = keys[i][1];
+    if (value === undefined || value === null || value === '') continue;
+    lines.push(keys[i][0] + '=' + String(value).replace(/\s+/g, ' '));
+  }
+  return lines;
 }
 
-/** One line per listed mailbox for the owner. */
-function mailboxStatusLines(list, connected, collected, month) {
-  var lines = [];
-  var done = (collected && collected[month]) || {};
+/** One line per connected or collected mailbox, for the menu. */
+function mailboxStatusLines(connected, collected, month) {
   var linked = connected || {};
-  for (var i = 0; i < (list || []).length; i++) {
-    var email = normalizeMailbox(list[i]);
-    var link = linked[email] ? 'connected ' + String(linked[email]).slice(0, 10) : 'NOT connected';
+  var done = (collected && collected[month]) || {};
+  var all = Object.keys(linked);
+  var names = Object.keys(done);
+  for (var n = 0; n < names.length; n++) if (all.indexOf(names[n]) < 0) all.push(names[n]);
+  all.sort();
+  var lines = [];
+  for (var i = 0; i < all.length; i++) {
+    var email = all[i];
+    var link = linked[email] ? 'connected ' + String(linked[email]).slice(0, 10) : 'not connected';
     var got = done[email] ? 'collected ' + String(done[email].at).slice(0, 16).replace('T', ' ') : 'not collected yet';
     lines.push(email + ': ' + link + ', ' + month + ' ' + got);
   }
@@ -133,46 +167,63 @@ function escapeHtml_(text) {
 }
 
 /**
- * The page a person opens once to connect their mailbox. The buttons call
- * connectMyMailbox / disconnectMyMailbox, which run as that person.
- * @param {{email: string, listed: boolean, connected: boolean, noAccess?: boolean}} info
+ * The run page. Every button runs as the person who opened it.
+ * @param {{email: string, month: string, connected: boolean, noAccess?: boolean, extras?: string[], lastRun?: Object}} info
  * @return {string}
  */
-function connectPageHtml(info) {
+function runPageHtml(info) {
   var source = info || {};
   var email = escapeHtml_(source.email || 'unknown');
-  var state = source.connected ? 'מחוברת' : 'לא מחוברת';
-  var body;
-  if (source.noAccess) {
-    body = '<p>לתיבה <b dir="ltr">' + email + '</b> אין גישה לגיליון Invoice Collector. בקשו מהבעלים לשתף איתכם את הגיליון ואת התיקייה Invoices כעורכים, ואז פתחו את הקישור שוב.</p>';
-  } else if (!source.listed) {
-    body = '<p>התיבה <b dir="ltr">' + email + '</b> לא מופיעה ברשימת <code>mailboxes</code> בגיליון. בקשו מהבעלים להוסיף אותה ואז פתחו את הקישור שוב.</p>';
-  } else {
-    body =
-      '<p>התיבה <b dir="ltr">' + email + '</b>: <span id="state">' + state + '</span>.</p>' +
-      '<p>חיבור יוצר טריגר חודשי שרץ בשמך ב-2 לחודש, קורא רק את התיבה הזו, ושומר את החשבוניות לגיליון ולתיקייה המשותפים. שום מייל לא נשלח.</p>' +
-      '<p><button id="connect">חבר את התיבה שלי</button> <button id="disconnect">נתק</button></p>' +
-      '<p id="msg"></p>';
-  }
-  return (
+  var head =
     '<!DOCTYPE html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>Invoice Collector</title>' +
-    '<style>body{font:16px/1.6 Arial,sans-serif;max-width:640px;margin:40px auto;padding:0 16px}' +
-    'button{font:inherit;padding:8px 16px;margin-inline-end:8px;cursor:pointer}#msg{white-space:pre-wrap}</style></head><body>' +
-    '<h1>Invoice Collector: חיבור תיבה</h1>' + body +
-    (source.listed ? connectScript_() : '') +
+    '<style>body{font:16px/1.6 Arial,sans-serif;max-width:680px;margin:32px auto;padding:0 16px}' +
+    'button,input{font:inherit;padding:6px 14px;margin-inline-end:8px}button{cursor:pointer}' +
+    'pre{direction:ltr;text-align:left;background:#f4f4f4;padding:10px;white-space:pre-wrap;min-height:1.6em}' +
+    'h2{font-size:18px;margin-top:28px}</style></head><body><h1>Invoice Collector</h1>';
+  if (source.noAccess) {
+    return (
+      head +
+      '<p id="access">לחשבון <b dir="ltr">' + email + '</b> אין גישה לגיליון Invoice Collector. בקשו מהבעלים לשתף איתכם את הגיליון ואת התיקייה Invoices כעורכים, ואז פתחו את הקישור שוב.</p>' +
+      '</body></html>'
+    );
+  }
+  var extras = source.extras && source.extras.length
+    ? '<p>החבילה כוללת גם: <span dir="ltr">' + escapeHtml_(source.extras.join(', ')) + '</span> (רק מה שבעלי התיבות כבר אספו).</p>'
+    : '';
+  return (
+    head +
+    '<p>החשבון: <b dir="ltr" id="email">' + email + '</b>. הסריקה קוראת רק את התיבה הזו, והטיוטה נשמרת בה. שום מייל לא נשלח.</p>' +
+    extras +
+    '<h2>הרצה</h2>' +
+    '<p>חודש: <input id="month" dir="ltr" size="8" value="' + escapeHtml_(source.month || '') + '"> ' +
+    '<button id="run">הרץ עכשיו</button> <button id="refresh">רענן סטטוס</button></p>' +
+    '<pre id="result">' + escapeHtml_(runResultLines(source.lastRun).join('\n')) + '</pre>' +
+    '<h2>הרצה חודשית אוטומטית</h2>' +
+    '<p>מצב: <span id="state">' + (source.connected ? 'מחוברת' : 'לא מחוברת') + '</span>. ' +
+    'כשמחוברת, ב-2 לכל חודש בשעה 08:00 ההרצה רצה בשמך על החודש הקודם.</p>' +
+    '<p><button id="connect">חבר הרצה חודשית</button> <button id="disconnect">נתק</button></p>' +
+    '<p id="msg"></p>' +
+    runPageScript_() +
     '</body></html>'
   );
 }
 
-function connectScript_() {
+function runPageScript_() {
   return (
     '<script>' +
-    'function show(t){document.getElementById("msg").textContent=t;}' +
-    'function run(name){show("רגע...");google.script.run.withSuccessHandler(function(r){' +
-    'document.getElementById("state").textContent=r.connected?"מחוברת":"לא מחוברת";show(r.message);})' +
-    '.withFailureHandler(function(e){show("שגיאה: "+(e&&e.message?e.message:e));})[name]();}' +
-    'var c=document.getElementById("connect");if(c){c.onclick=function(){run("connectMyMailbox");};' +
-    'document.getElementById("disconnect").onclick=function(){run("disconnectMyMailbox");};}' +
+    'function $(i){return document.getElementById(i);}' +
+    'function busy(b){["run","refresh","connect","disconnect"].forEach(function(i){$(i).disabled=b;});}' +
+    'function fail(e){busy(false);$("result").textContent="STATUS=error\\nERROR="+(e&&e.message?e.message:e);}' +
+    '$("run").onclick=function(){busy(true);$("result").textContent="STATUS=running\\nMONTH="+$("month").value;' +
+    'google.script.run.withSuccessHandler(function(r){busy(false);$("result").textContent=r.join("\\n");})' +
+    '.withFailureHandler(fail).runMyMonth($("month").value);};' +
+    '$("refresh").onclick=function(){busy(true);google.script.run.withSuccessHandler(function(r){busy(false);' +
+    '$("result").textContent=r.join("\\n");}).withFailureHandler(fail).myLastRun();};' +
+    'function link(name){busy(true);$("msg").textContent="רגע...";google.script.run.withSuccessHandler(function(r){busy(false);' +
+    '$("state").textContent=r.connected?"מחוברת":"לא מחוברת";$("msg").textContent=r.message;})' +
+    '.withFailureHandler(function(e){busy(false);$("msg").textContent="שגיאה: "+(e&&e.message?e.message:e);})[name]();}' +
+    '$("connect").onclick=function(){link("connectMyMailbox");};' +
+    '$("disconnect").onclick=function(){link("disconnectMyMailbox");};' +
     '</script>'
   );
 }
@@ -228,61 +279,58 @@ function writeConnected_(email, connected) {
   }
 }
 
-function readPublishWait_(month) {
-  var wait = readJsonProperty_(PropertiesService.getUserProperties(), PUBLISH_WAIT_PROPERTY);
-  return wait.month === month ? Number(wait.attempts) || 0 : 0;
+/** The last run of this person, kept for the run page. */
+function writeLastRun_(run) {
+  var value = {};
+  var keys = Object.keys(run || {});
+  for (var i = 0; i < keys.length; i++) value[keys[i]] = run[keys[i]];
+  value.at = new Date().toISOString();
+  PropertiesService.getUserProperties().setProperty(LAST_RUN_PROPERTY, JSON.stringify(value));
+  return value;
 }
 
-function writePublishWait_(month, attempts) {
-  var props = PropertiesService.getUserProperties();
-  if (month) props.setProperty(PUBLISH_WAIT_PROPERTY, JSON.stringify({ month: month, attempts: attempts }));
-  else props.deleteProperty(PUBLISH_WAIT_PROPERTY);
+function readLastRun_() {
+  var run = readJsonProperty_(PropertiesService.getUserProperties(), LAST_RUN_PROPERTY);
+  return run.status ? run : null;
 }
 
-function removePublishRetryTriggers_() {
-  var triggers = ScriptApp.getProjectTriggers();
-  var removed = 0;
-  for (var i = 0; i < triggers.length; i++) {
-    if (triggers[i].getHandlerFunction() !== PUBLISH_RETRY_HANDLER) continue;
-    ScriptApp.deleteTrigger(triggers[i]);
-    removed++;
-  }
-  return removed;
-}
-
-function schedulePublishRetry_() {
-  removePublishRetryTriggers_();
-  ScriptApp.newTrigger(PUBLISH_RETRY_HANDLER).timeBased().after(PUBLISH_RETRY_MS).create();
-}
-
-/** Web app entry. Deploy as: execute as the user accessing, anyone in the domain. */
-function doGet() {
-  var email = currentMailbox_();
-  var listed = false;
-  var noAccess = false;
+/** Gmail link that opens the draft. */
+function draftUrl_(draftId) {
   try {
-    listed = mailboxList(getConfig()).indexOf(email) >= 0;
+    var id = GmailApp.getDraft(draftId).getMessage().getId();
+    return 'https://mail.google.com/mail/u/0/#drafts?compose=' + id;
   } catch (ignore) {
-    noAccess = true;
+    return 'https://mail.google.com/mail/u/0/#drafts';
   }
-  var connected = listMonthlyTriggers().length > 0;
-  return HtmlService.createHtmlOutput(
-    connectPageHtml({ email: email, listed: listed, connected: connected, noAccess: noAccess })
-  )
-    .setTitle('Invoice Collector');
 }
 
-/** Runs as the person who clicked. Checks access, makes the labels, turns on their trigger. */
-function connectMyMailbox() {
+/** Web app entry. Deploy as: execute as the user accessing, anyone in the domain. ?month=YYYY-MM fills the month. */
+function doGet(e) {
   var email = currentMailbox_();
+  var params = (e && e.parameter) || {};
+  var config = null;
+  try {
+    config = getConfig();
+  } catch (ignore) {
+    config = null;
+  }
+  var info = { email: email, noAccess: !config };
+  if (config) {
+    var month = String(params.month || '').trim();
+    info.month = /^\d{4}-\d{2}$/.test(month) ? month : resolveCollectMonth(config.month, todayYmd_());
+    info.connected = listMonthlyTriggers().length > 0;
+    info.extras = packMailboxes(email, config).slice(1);
+    info.lastRun = readLastRun_();
+  }
+  return HtmlService.createHtmlOutput(runPageHtml(info)).setTitle('Invoice Collector');
+}
+
+function checkSharedAccess_() {
   var config;
   try {
     config = getConfig();
   } catch (error) {
     throw new Error('אין לך גישה לגיליון Invoice Collector. בקשו מהבעלים לשתף אותו איתך כעורך/ת.');
-  }
-  if (mailboxList(config).indexOf(email) < 0) {
-    throw new Error(email + ' לא מופיעה ברשימת mailboxes בגיליון. בקשו מהבעלים להוסיף אותה.');
   }
   if (!config.invoices_folder_id) throw new Error('invoices_folder_id ריק. הבעלים צריך להריץ Install קודם.');
   try {
@@ -290,13 +338,43 @@ function connectMyMailbox() {
   } catch (error) {
     throw new Error('אין לך גישה לתיקיית Invoices. בקשו מהבעלים לשתף אותה איתך כעורך/ת.');
   }
+  return config;
+}
+
+/** Run page: collect `month` for this person and make their pack. Returns the result lines. */
+function runMyMonth(month) {
+  var text = String(month || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(text)) throw new Error('month must be YYYY-MM, for example 2026-11');
+  var config = checkSharedAccess_();
+  gmailLabel_(config.processed_label || 'invoices/processed');
+  gmailLabel_(config.review_label || 'invoices/review');
+  try {
+    var result = runMonthlyJob(text);
+    if (result && result.busy) {
+      return runResultLines(writeLastRun_({ status: 'busy', month: text, mailbox: currentMailbox_() }));
+    }
+  } catch (ignore) {
+    // The run already wrote the error to RunLog and to LAST_RUN.
+  }
+  return runResultLines(readLastRun_());
+}
+
+/** Run page: the last run, to check on a run that continues in batches. */
+function myLastRun() {
+  return runResultLines(readLastRun_());
+}
+
+/** Runs as the person who clicked. Checks access, makes the labels, turns on their monthly run. */
+function connectMyMailbox() {
+  var email = currentMailbox_();
+  var config = checkSharedAccess_();
   gmailLabel_(config.processed_label || 'invoices/processed');
   gmailLabel_(config.review_label || 'invoices/review');
   var spec = installMonthlyTrigger();
   writeConnected_(email, true);
   return {
     connected: true,
-    message: 'מחוברת. האיסוף ירוץ ב-' + spec.day + ' לכל חודש בשעה ' + spec.hour + ':00. אפשר לסגור את הדף.'
+    message: 'מחוברת. ההרצה תרוץ בשמך ב-' + spec.day + ' לכל חודש בשעה ' + spec.hour + ':00. אפשר לסגור את הדף.'
   };
 }
 
@@ -305,13 +383,12 @@ function disconnectMyMailbox() {
   removeMonthlyTrigger();
   removeContinueTriggers_();
   writeConnected_(email, false);
-  return { connected: false, message: 'נותקה. הטריגר החודשי של התיבה הזו הוסר.' };
+  return { connected: false, message: 'נותקה. ההרצה החודשית שלך הוסרה.' };
 }
 
-/** Owner menu: who is connected, who collected this month, and the connect link. */
+/** Menu: who is connected, who collected the month, and the run page link. */
 function showMailboxStatus() {
   var config = getConfig();
-  var list = mailboxList(config);
   var month = resolveCollectMonth(config.month, todayYmd_());
   var url = '';
   try {
@@ -319,52 +396,25 @@ function showMailboxStatus() {
   } catch (ignore) {
     url = '';
   }
-  var lines = list.length
-    ? mailboxStatusLines(list, readConnectedState_(), readCollectedState_(), month)
-    : ['mailboxes is empty: only the mailbox that installed the script is collected.'];
+  var lines = mailboxStatusLines(readConnectedState_(), readCollectedState_(), month);
+  if (!lines.length) lines.push('No mailbox is connected and none collected ' + month + ' yet.');
   lines.push('');
-  lines.push('Connect link: ' + (url || 'not deployed yet (Deploy → New deployment → Web app)'));
+  lines.push('Run page: ' + (url || 'not deployed yet (Deploy → New deployment → Web app)'));
   SpreadsheetApp.getUi().alert('Mailbox status', lines.join('\n'), SpreadsheetApp.getUi().ButtonSet.OK);
   return lines;
-}
-
-/** Trigger handler: the owner's hourly check while mailboxes are missing. */
-function publishMonthlyJob() {
-  removePublishRetryTriggers_();
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(30 * 1000)) {
-    schedulePublishRetry_();
-    return { busy: true };
-  }
-  try {
-    var config = getConfig();
-    var month = resolveCollectMonth(config.month, todayYmd_());
-    var entry = newRunLogEntry_(config, currentMailbox_());
-    var logRow = beginRunLog_(entry);
-    try {
-      return publishStep_(config, month, entry, logRow, null);
-    } catch (error) {
-      failRunLog_(logRow, entry, error);
-      sendOwnerError_(error, month, config.owner_email);
-      throw error;
-    }
-  } finally {
-    lock.releaseLock();
-  }
 }
 
 if (typeof module !== 'undefined') {
   module.exports = {
     normalizeMailbox: normalizeMailbox,
-    mailboxList: mailboxList,
-    isMultiMailbox: isMultiMailbox,
-    mailboxRole: mailboxRole,
+    parseExtraMailboxes: parseExtraMailboxes,
+    packMailboxes: packMailboxes,
+    rowsForPack: rowsForPack,
+    mergedPdfNameFor: mergedPdfNameFor,
     markCollected: markCollected,
     missingMailboxes: missingMailboxes,
-    scannedForMonth: scannedForMonth,
-    publishWaitStep: publishWaitStep,
+    runResultLines: runResultLines,
     mailboxStatusLines: mailboxStatusLines,
-    connectPageHtml: connectPageHtml,
-    PUBLISH_MAX_WAITS: PUBLISH_MAX_WAITS
+    runPageHtml: runPageHtml
   };
 }

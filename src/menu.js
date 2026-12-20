@@ -34,8 +34,6 @@ function runThisMonth() {
   var result = runMonthlyJob();
   var note = '';
   if (result && result.busy) note = 'Another run is in progress. This one will start again in about a minute.';
-  if (result && result.collected) note = 'This mailbox is collected. The owner\'s run makes the pack.';
-  if (result && result.waiting) note = 'Waiting for: ' + result.waiting.join(', ') + '. Checking again every hour.';
   if (result && result.partial) {
     note = 'Saved ' + result.messages + ' messages. ' + result.remaining +
       ' are left; the next batch starts in about a minute. The draft is made when the month is done.';
@@ -115,7 +113,10 @@ function testRun() {
     var collected = collectClientMonth(config, { documentLimit: testRunBatchSize() });
     entry.messages = collected.messages || 0;
     entry.coverage = collected.coverage || '';
-    var limited = limitRows_(rowsForMonth(readInvoiceRows(), collected.month || month), testRunBatchSize());
+    var limited = limitRows_(
+      rowsForPack(rowsForMonth(readInvoiceRows(), collected.month || month), [currentMailbox_()]),
+      testRunBatchSize()
+    );
     if (!limited.length) throw noInvoicesError_(collected.month || month, collected);
     var summary = summarizeMonth(limited);
     var pdf = createMergedInvoicePdf(limited, month, { name: testRunPdfName(month) });

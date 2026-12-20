@@ -46,6 +46,9 @@ var RUN_LOG_HEADERS = [
   'mailbox'
 ];
 
+/** Settings rows that setup removes: `mailboxes` was replaced by extra_mailboxes. */
+var OBSOLETE_SETTING_KEYS = ['mailboxes'];
+
 /** Previous one-line default. Setup replaces only this exact cell. */
 var LEGACY_SEARCH_QUERIES = 'has:attachment (חשבונית OR קבלה OR invoice OR receipt)';
 
@@ -145,7 +148,7 @@ var SETTINGS_HEADERS = ['key', 'value', 'note'];
 /** Keys whose Settings values are one entry per line. */
 var LIST_SETTING_KEYS = {
   search_queries: true,
-  mailboxes: true,
+  extra_mailboxes: true,
   vendor_whitelist: true,
   keywords_doc_type: true,
   keywords_total: true,
@@ -181,10 +184,10 @@ var SETTINGS_FIELDS = [
     note: 'One sender email or domain per line.'
   },
   {
-    key: 'mailboxes',
+    key: 'extra_mailboxes',
     value: '',
     type: 'lines',
-    note: 'Office mailboxes to collect, one address per line, or separated by commas. Empty: only the mailbox that installed the script. Each person connects once with the connect link; owner_email makes the one pack.'
+    note: 'Optional. Whoever runs gets their own mailbox and their own draft. To add another mailbox to a person\'s pack, one line per person: person@domain: other@domain, third@domain. The other mailbox is read only when its owner runs or connects their monthly run.'
   },
   {
     key: 'keywords_doc_type',
@@ -355,7 +358,7 @@ var SETTINGS_FIELDS = [
 
 var USER_INPUT_KEYS = {
   month: true,
-  mailboxes: true,
+  extra_mailboxes: true,
   vendor_whitelist: true,
   allocation_threshold: true,
   invoices_folder_id: true,
@@ -557,7 +560,7 @@ function mergeSettingsGrid(existing) {
   for (var i = start; i < source.length; i++) {
     var row = source[i] || [];
     var key = String(row[0] || '').trim();
-    if (!key || seen[key]) continue;
+    if (!key || seen[key] || OBSOLETE_SETTING_KEYS.indexOf(key) >= 0) continue;
     seen[key] = true;
     var keptValue = row.length > 1 && row[1] != null ? row[1] : '';
     var keptNote = row.length > 2 && row[2] != null ? row[2] : '';

@@ -1,6 +1,6 @@
 /**
  * Monthly publish: summary, merged PDF, and the accountant draft.
- * The draft is never sent. A failure mail goes to owner_email only.
+ * The draft is never sent. A failure mail goes to the person whose run failed (owner_email when unknown).
  */
 
 var MONTHLY_TRIGGER_HANDLER = 'runMonthlyJob';
@@ -116,10 +116,6 @@ function readClientSource_(plan) {
 function storeClientPlan_(plan, month, settings, existing, folder, config, mailbox) {
   var target = folder;
   if (!target) {
-    if (!config.invoices_folder_id && isMultiMailbox(config)) {
-      // Several mailboxes share one folder: never make a private one.
-      throw new Error('invoices_folder_id is empty. The owner runs Install first.');
-    }
     target = ensureMonthFolder(config.invoices_folder_id, month);
     rememberInvoicesFolderId(target.getId());
   }
@@ -137,7 +133,8 @@ function storeClientPlan_(plan, month, settings, existing, folder, config, mailb
   for (i = 0; i < rows.length; i++) {
     var fields = rows[i];
     var notice = rows.length === 1 ? noticeWithoutInvoice(read.text) : null;
-    applyClassification(fields, classifyInvoice(fields, settings, existing), notice);
+    // Duplicates count within this person's rows: their pack is theirs alone.
+    applyClassification(fields, classifyInvoice(fields, settings, rowsOfMailbox(existing, mailbox)), notice);
     fields.extract_version = EXTRACT_VERSION;
     if (!fields.source) fields.source = sourceKey;
     fields.file_link = file.getUrl();
@@ -165,7 +162,7 @@ function collectClientMonth(config, limit) {
     vendor_whitelist: source.vendor_whitelist
   });
   var zone = Session.getScriptTimeZone() || 'Asia/Jerusalem';
-  var mailbox = isMultiMailbox(source) ? currentMailbox_() : '';
+  var mailbox = currentMailbox_();
   var existing = readInvoiceRows();
   var searched = readClientMessages(plan.queries, zone);
   var partitioned = partitionCollectMessages(searched.messages, {
@@ -328,7 +325,7 @@ function monthlyRunState(collected, previous, month) {
 }
 
 function readMonthlyProgress_() {
-  // Per person: with several mailboxes each one runs its own batches.
+  // Per person: each person runs their own batches.
   var raw = PropertiesService.getUserProperties().getProperty(MONTHLY_PROGRESS_PROPERTY);
   if (!raw) return null;
   try {
@@ -364,24 +361,30 @@ function scheduleContinueRun_() {
 /** Trigger handler: the next batch of an unfinished month. */
 function continueMonthlyJob() {
   removeContinueTriggers_();
-  return runMonthlyJob();
+  var progress = readMonthlyProgress_();
+  return runMonthlyJob(progress && progress.month ? progress.month : '');
 }
 
 /**
- * Saves the next batch of the Settings month. While messages are left, the
- * run logs `partial` and schedules the next batch. The summary, merged PDF,
- * and draft are made only by the run that finishes the month.
+ * Saves the next batch of the month for the person the script runs as.
+ * While messages are left, the run logs `partial` and schedules the next
+ * batch. The summary, merged PDF, and draft are made only by the run that
+ * finishes the month, in this person's Gmail.
+ * @param {string=} month YYYY-MM; empty uses Settings month or the previous month
  * @return {Object}
  */
-function runMonthlyJob() {
+function runMonthlyJob(month) {
+  // A time trigger passes an event object, not a month.
+  var wanted = typeof month === 'string' && /^\d{4}-\d{2}$/.test(month) ? month : '';
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30 * 1000)) {
-    // Another batch is running. Try again later instead of losing this run.
+    // Another person's batch is running. Try again later instead of losing this run.
+    if (wanted) writeMonthlyProgress_({ month: wanted, remaining: 1e9 }); // JSON keeps no Infinity
     scheduleContinueRun_();
     return { busy: true };
   }
   try {
-    return runMonthlyJobLocked_();
+    return runMonthlyJobLocked_(wanted);
   } finally {
     lock.releaseLock();
   }
@@ -414,108 +417,85 @@ function failRunLog_(logRow, entry, error) {
 }
 
 /**
- * One mailbox (empty `mailboxes`): collect, then publish, as before.
- * Several: a listed mailbox collects only itself; owner_email then publishes
- * once every listed mailbox has collected the month.
+ * Collects the runner's own mailbox, then makes the runner's pack: their
+ * rows plus the rows of their extra mailboxes that are already collected.
  */
-function runMonthlyJobLocked_() {
+function runMonthlyJobLocked_(monthOverride) {
   var config = getConfig();
-  var month = resolveCollectMonth(config.month, todayYmd_());
+  var month = monthOverride || resolveCollectMonth(config.month, todayYmd_());
+  config.month = month;
   var me = currentMailbox_();
-  var role = mailboxRole(me, config);
-  if (!role.collects && !role.publishes) {
-    throw new Error(me + ' is not in mailboxes and is not owner_email');
-  }
-  var entry = newRunLogEntry_(config, role.multi ? me : '');
+  var entry = newRunLogEntry_(config, me);
   var logRow = beginRunLog_(entry);
   try {
-    var collected = null;
-    if (role.collects) {
-      collected = collectClientMonth(config, {
-        messageLimit: normalizeBatchSize(config.batch_size, 20)
-      });
-      entry.messages = collected.messages || 0;
-      entry.coverage = collected.coverage || '';
-      var state = monthlyRunState(collected, readMonthlyProgress_(), month);
-      if (state === 'stuck') {
-        throw new Error('no progress: ' + collected.remaining + ' messages are still left for ' + month);
-      }
-      if (state === 'partial') {
-        writeMonthlyProgress_({ month: month, remaining: collected.remaining });
-        scheduleContinueRun_();
-        entry.finishedAt = new Date();
-        entry.status = 'partial';
-        entry.coverage += '; left ' + collected.remaining + ' messages, next batch in 1 minute';
-        updateRunLog_(logRow, entry);
-        return { month: month, partial: true, messages: entry.messages, remaining: collected.remaining };
-      }
-      writeMonthlyProgress_(null);
-      if (role.multi) markMailboxCollected_(month, me, collected.scanned || 0);
+    var collected = collectClientMonth(config, {
+      messageLimit: normalizeBatchSize(config.batch_size, 20)
+    });
+    entry.messages = collected.messages || 0;
+    entry.coverage = collected.coverage || '';
+    var state = monthlyRunState(collected, readMonthlyProgress_(), month);
+    if (state === 'stuck') {
+      throw new Error('no progress: ' + collected.remaining + ' messages are still left for ' + month);
     }
-    if (!role.publishes) {
+    if (state === 'partial') {
+      writeMonthlyProgress_({ month: month, remaining: collected.remaining });
+      scheduleContinueRun_();
       entry.finishedAt = new Date();
-      entry.status = 'collected';
+      entry.status = 'partial';
+      entry.coverage += '; left ' + collected.remaining + ' messages, next batch in 1 minute';
       updateRunLog_(logRow, entry);
-      return { month: month, collected: true, mailbox: me, messages: entry.messages };
+      writeLastRun_({ status: 'partial', month: month, mailbox: me, remaining: collected.remaining });
+      return { month: month, partial: true, messages: entry.messages, remaining: collected.remaining };
     }
-    return publishStep_(config, month, entry, logRow, collected);
+    writeMonthlyProgress_(null);
+    var states = markMailboxCollected_(month, me, collected.scanned || 0);
+    var mailboxes = packMailboxes(me, config);
+    var missing = missingMailboxes(mailboxes.slice(1), states, month);
+    if (missing.length) entry.coverage += '; not collected by their owners yet: ' + missing.join(', ');
+    var result = publishMonth_(config, month, { scanned: collected.scanned || 0 }, mailboxes);
+    entry.finishedAt = new Date();
+    entry.files = result.pages || 0;
+    entry.rows = result.documents || 0;
+    entry.status = 'ok';
+    updateRunLog_(logRow, entry);
+    result.missing = missing;
+    writeLastRun_({
+      status: 'ok',
+      month: month,
+      mailbox: me,
+      documents: result.documents,
+      review: result.review,
+      draftUrl: result.draftUrl,
+      pdfUrl: result.pdfUrl,
+      missing: missing
+    });
+    return result;
   } catch (error) {
     failRunLog_(logRow, entry, error);
     try {
       // A failed chain starts over on the next run instead of looking stuck.
       writeMonthlyProgress_(null);
+      writeLastRun_({
+        status: 'error',
+        month: month,
+        mailbox: me,
+        error: String(error && error.message ? error.message : error).slice(0, 300)
+      });
     } catch (ignore) {}
-    // A collector does not mail from its own mailbox: the owner's run reports
-    // mailboxes that did not finish.
-    if (role.publishes) sendOwnerError_(error, month, config.owner_email);
+    // The failure note goes to the person whose run failed.
+    sendOwnerError_(error, month, me || config.owner_email);
     throw error;
   }
 }
 
-/**
- * Publishes the month, or, with several mailboxes, waits an hour at a time
- * for the ones that did not collect it yet. After PUBLISH_MAX_WAITS the
- * owner gets an error mail naming them.
- */
-function publishStep_(config, month, entry, logRow, collected) {
-  var scanned = collected && collected.scanned ? collected.scanned : 0;
-  if (isMultiMailbox(config)) {
-    var states = readCollectedState_();
-    var missing = missingMailboxes(mailboxList(config), states, month);
-    if (missing.length) {
-      var wait = publishWaitStep(readPublishWait_(month), PUBLISH_MAX_WAITS);
-      if (wait.action === 'give_up') {
-        writePublishWait_('', 0);
-        throw new Error('mailboxes did not collect ' + month + ': ' + missing.join(', ') + '. See RunLog.');
-      }
-      writePublishWait_(month, wait.attempts);
-      schedulePublishRetry_();
-      entry.finishedAt = new Date();
-      entry.status = 'waiting';
-      entry.coverage = (entry.coverage ? entry.coverage + '; ' : '') + 'waiting for ' + missing.join(', ');
-      updateRunLog_(logRow, entry);
-      return { month: month, waiting: missing };
-    }
-    writePublishWait_('', 0);
-    removePublishRetryTriggers_();
-    scanned = scannedForMonth(states, month);
-  }
-  var result = publishMonth_(config, month, { scanned: scanned });
-  entry.finishedAt = new Date();
-  entry.files = result.pages || 0;
-  entry.rows = result.documents || 0;
-  entry.status = 'ok';
-  updateRunLog_(logRow, entry);
-  return result;
-}
-
-function publishMonth_(config, month, collected) {
-  var invoices = rowsForMonth(readInvoiceRows(), month);
+function publishMonth_(config, month, collected, mailboxes) {
+  var me = mailboxes && mailboxes.length ? mailboxes[0] : '';
+  var invoices = rowsForPack(rowsForMonth(readInvoiceRows(), month), mailboxes || []);
   if (!invoices.length) throw noInvoicesError_(month, collected);
   var answers = rowsForMonth(readAnswerKeyRows(), month);
   if (answers.length) writeAccuracyReport(invoices, answers);
   var summary = writeMonthlySummary(invoices, month);
-  var pdf = createMergedInvoicePdf(invoices, month);
+  var pdf = createMergedInvoicePdf(invoices, month, { name: mergedPdfNameFor(month, me) });
   var folder = ensureMonthFolder(config.invoices_folder_id, month);
   var saved = draftMonthlyPack(summary, month, {
     folderUrl: folder.getUrl(),
@@ -529,13 +509,17 @@ function publishMonth_(config, month, collected) {
     notices: noticeLines_(pdf.notices)
   });
   writeInvoiceNotes(pdf.notices);
+  var review = 0;
+  for (var i = 0; i < invoices.length; i++) if (invoices[i].status === 'REVIEW') review++;
   return {
     month: month,
     documents: summary.documents,
     included: summary.included.length,
+    review: review,
     pages: pdf.pages,
     pdfUrl: pdf.url || '',
     draftId: saved.id,
+    draftUrl: draftUrl_(saved.id),
     draftTo: saved.to,
     draftAction: saved.action
   };
@@ -555,7 +539,7 @@ function ownerErrorRecipient(ownerEmail) {
   return owner;
 }
 
-/** Sends the failure note to owner_email. No copy, no attachment. */
+/** Sends the failure note to one address. No copy, no attachment. */
 function sendOwnerError_(error, month, ownerEmail) {
   var to = ownerErrorRecipient(ownerEmail);
   if (!to) return { sent: false, to: '' };
