@@ -345,6 +345,181 @@ function summarizeMonth(rows) {
   };
 }
 
+/** Review reasons written by extract.js, in Hebrew for the run report. */
+var RUN_REPORT_REASONS_ = {
+  'VAT breakdown was not found': 'לא נמצא פירוט מע"מ',
+  'VAT equals total': 'המע"מ שווה לסה"כ',
+  'VAT is not the configured rate': 'המע"מ לא לפי השיעור',
+  'document type was not found': 'סוג המסמך לא זוהה',
+  'low confidence': 'קריאה לא ודאית',
+  'missing allocation number': 'חסר מספר הקצאה',
+  'not valid for VAT deduction alone': 'לא מספיק לקיזוז מע"מ לבד',
+  'total does not equal amount before VAT plus VAT': 'הסה"כ לא שווה לסכום לפני מע"מ ועוד מע"מ',
+  'total was not found': 'לא נמצא סה"כ'
+};
+var RUN_REPORT_CURRENCY_ = { ILS: '₪', USD: '$', EUR: '€', GBP: '£' };
+
+function runReportReason_(notes) {
+  var text = String(notes || '').split('\n')[0].replace(/^review:\s*/i, '');
+  if (!text) return '';
+  return text
+    .split(/;\s*/)
+    .map(function (part) {
+      return RUN_REPORT_REASONS_[part.trim()] || part.trim();
+    })
+    .filter(Boolean)
+    .join('; ');
+}
+
+function runReportMoney_(value, currency) {
+  if (value == null || value === '') return '';
+  var amount = amountNumber_(value);
+  var fixed = Math.abs(amount).toFixed(2).split('.');
+  var code = String(currency || 'ILS').trim().toUpperCase() || 'ILS';
+  return (amount < 0 ? '-' : '') + fixed[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.' + fixed[1] + ' ' + (RUN_REPORT_CURRENCY_[code] || code);
+}
+
+function runReportEscape_(text) {
+  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function runReportMonth_(month) {
+  var parts = String(month || '').split('-');
+  return parts[1] + '/' + parts[0];
+}
+
+/**
+ * The run report to the person who ran the month, in Hebrew, as text and
+ * right-to-left HTML: what was read (mailboxes, messages), documents per
+ * mailbox by status, the documents to check by hand and why, totals, and
+ * links. Goes only to `to`, the runner. Pure: no Google services.
+ * @param {{to: string, month: string, scanned?: number, mailboxes?: string[], missing?: string[],
+ *   rows?: Object[], draftUrl?: string, pdfUrl?: string, pages?: number, sheetUrl?: string, folderUrl?: string}} input
+ * @return {{to: string, subject: string, body: string, htmlBody: string}}
+ */
+function buildRunReportMail(input) {
+  var source = input || {};
+  var to = String(source.to || '').trim();
+  var month = String(source.month || '').trim();
+  if (!to) throw new Error('the runner has no address');
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('month must be YYYY-MM');
+  var rows = source.rows || [];
+  var mailboxes = (source.mailboxes && source.mailboxes.length ? source.mailboxes : [to]).map(function (m) {
+    return String(m).toLowerCase();
+  });
+  var label = runReportMonth_(month);
+  var summary = summarizeMonth(rows);
+  var counts = {};
+  var i;
+  for (i = 0; i < mailboxes.length; i++) counts[mailboxes[i]] = { all: 0, pack: 0, review: 0, notInvoice: 0, duplicate: 0 };
+  for (i = 0; i < rows.length; i++) {
+    var box = String(rows[i].mailbox || mailboxes[0]).toLowerCase();
+    if (!counts[box]) counts[box] = { all: 0, pack: 0, review: 0, notInvoice: 0, duplicate: 0 };
+    var status = statusLabel_(rows[i]);
+    counts[box].all++;
+    if (status === 'NOT_INVOICE') counts[box].notInvoice++;
+    else if (status === 'DUPLICATE') counts[box].duplicate++;
+    else {
+      counts[box].pack++;
+      if (status !== 'OK') counts[box].review++;
+    }
+  }
+  var review = summary.included.filter(function (row) {
+    return statusLabel_(row) !== 'OK';
+  });
+  var totals = Object.keys(summary.byCurrency)
+    .filter(function (code) {
+      return summary.byCurrency[code].total !== 0;
+    })
+    .map(function (code) {
+      var bucket = summary.byCurrency[code];
+      return 'סה"כ ' + runReportMoney_(bucket.total, code) + (bucket.vat ? ', מתוכו מע"מ ' + runReportMoney_(bucket.vat, code) : '');
+    });
+  var scannedLine =
+    'התיבה ' + to + ': ' + (Number(source.scanned) || 0) + ' מיילים של ' + label + ' נמצאו בחיפוש ונבדקו.';
+  var extras = mailboxes.slice(1);
+  var missing = source.missing || [];
+  var extraLine = extras.length
+    ? 'נכללו גם המסמכים שכבר נאספו מ: ' + extras.join(', ') + '.' + (missing.length ? ' עוד לא נאספו: ' + missing.join(', ') + '.' : '')
+    : '';
+  var boxHead = ['תיבה', 'מסמכים', 'בחבילה', 'מתוכם לבדיקה', 'לא חשבונית', 'כפילות'];
+  var boxRows = Object.keys(counts).map(function (box) {
+    var c = counts[box];
+    return [box, c.all, c.pack, c.review, c.notInvoice, c.duplicate];
+  });
+  var reviewHead = ['ספק', 'מספר מסמך', 'סכום', 'למה לבדוק'];
+  var reviewRows = review.slice(0, 40).map(function (row) {
+    return [
+      String(row.vendor_name || '—').replace(/\s+/g, ' ').slice(0, 50),
+      String(row.doc_number || '—'),
+      runReportMoney_(row.total, row.currency) || '—',
+      runReportReason_(row.notes) || '—'
+    ];
+  });
+  var links = [
+    ['הטיוטה לרואה החשבון (לא נשלחה)', source.draftUrl],
+    ['ה-PDF הממוזג' + (source.pages ? ' (' + source.pages + ' עמודים)' : ''), source.pdfUrl],
+    ['הגיליון', source.sheetUrl],
+    ['התיקייה בדרייב', source.folderUrl]
+  ].filter(function (link) {
+    return link[1];
+  });
+  var opening =
+    'ההרצה של ' + label + ' הסתיימה. ' + summary.included.length + ' מסמכים בחבילה לרואה החשבון, מתוכם ' +
+    review.length + ' לבדיקה ידנית.';
+  var closing = 'המייל הזה נשלח רק אליך. הטיוטה לרואה החשבון לא נשלחה: עוברים עליה ושולחים.';
+
+  var text = ['שלום,', '', opening, '', 'מה נסרק:', scannedLine];
+  if (extraLine) text.push(extraLine);
+  text.push('', boxHead.join(' | '));
+  for (i = 0; i < boxRows.length; i++) text.push(boxRows[i].join(' | '));
+  if (totals.length) text.push('', totals.join('\n'));
+  if (reviewRows.length) {
+    text.push('', 'לבדיקה ידנית:', reviewHead.join(' | '));
+    for (i = 0; i < reviewRows.length; i++) text.push(reviewRows[i].join(' | '));
+  }
+  if (links.length) {
+    text.push('', 'מה נוצר:');
+    for (i = 0; i < links.length; i++) text.push(links[i][0] + ': ' + links[i][1]);
+  }
+  text.push('', closing);
+
+  var cell = 'border:1px solid #ccc;padding:4px 8px;text-align:right;';
+  function table(head, body) {
+    var out = ['<table dir="rtl" style="border-collapse:collapse;">'];
+    out.push('<tr>' + head.map(function (h) {
+      return '<th style="' + cell + 'background:#f3f3f3;">' + runReportEscape_(h) + '</th>';
+    }).join('') + '</tr>');
+    for (var r = 0; r < body.length; r++) {
+      out.push('<tr>' + body[r].map(function (v) {
+        return '<td style="' + cell + '">' + runReportEscape_(v) + '</td>';
+      }).join('') + '</tr>');
+    }
+    out.push('</table>');
+    return out.join('\n');
+  }
+  var html = ['<div dir="rtl" style="font-family:Arial,sans-serif;text-align:right;">'];
+  html.push('<p>שלום,</p>', '<p>' + runReportEscape_(opening) + '</p>');
+  html.push('<h3>מה נסרק</h3>', '<p>' + runReportEscape_(scannedLine) + (extraLine ? '<br>' + runReportEscape_(extraLine) : '') + '</p>');
+  html.push(table(boxHead, boxRows));
+  for (i = 0; i < totals.length; i++) html.push('<p><b>' + runReportEscape_(totals[i]) + '</b></p>');
+  if (reviewRows.length) html.push('<h3>לבדיקה ידנית</h3>', table(reviewHead, reviewRows));
+  if (links.length) {
+    html.push('<h3>מה נוצר</h3><ul>');
+    for (i = 0; i < links.length; i++) {
+      html.push('<li><a href="' + runReportEscape_(links[i][1]) + '">' + runReportEscape_(links[i][0]) + '</a></li>');
+    }
+    html.push('</ul>');
+  }
+  html.push('<p>' + runReportEscape_(closing) + '</p></div>');
+  return {
+    to: to,
+    subject: 'דוח איסוף חשבוניות ' + label + ' – ' + to,
+    body: text.join('\n'),
+    htmlBody: html.join('\n')
+  };
+}
+
 function summaryGrid(summary, month) {
   var source = summary || summarizeMonth([]);
   var rows = [
@@ -1464,6 +1639,7 @@ if (typeof module !== 'undefined') {
     comparisonGrid: comparisonGrid,
     rowFileStem_: rowFileStem_,
     summarizeMonth: summarizeMonth,
+    buildRunReportMail: buildRunReportMail,
     rowsForMonth: rowsForMonth,
     sourcesForMonthReset: sourcesForMonthReset,
     summaryGrid: summaryGrid,

@@ -343,6 +343,12 @@ var SETTINGS_FIELDS = [
     note: 'Unlabeled messages saved per run. Use 3 to test resume on the 8 fixtures. Labels are the only progress state. The run also stops short of the 6-minute limit.'
   },
   {
+    key: 'run_report',
+    value: 'yes',
+    type: 'string',
+    note: 'yes: when a month finishes, mail a run report to the person who ran it (only to them). no: no report.'
+  },
+  {
     key: 'processed_label',
     value: 'invoices/processed',
     type: 'string',

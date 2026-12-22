@@ -15,7 +15,7 @@ Read `docs/SPEC.md` for behavior, `docs/TASKS.md` for the current task, and `doc
 ## Iron rules (never break)
 1. **No client data leaves Google Workspace or the local office PC.** No external APIs, no cloud AI, no logging of content to third-party services.
 2. **Never modify, delete or strip pages from original files.** Copy originals as-is; summaries are separate.
-3. **Never send email.** Only create Gmail drafts. A human sends.
+3. **Never send email to anyone else.** The accountant gets a Gmail draft only; a human sends it. The only mail the script sends goes to the person who ran it: the run report and the failure note.
 4. **No secrets in code.** IDs and settings live in the Settings sheet / Script Properties.
 5. **Idempotent runs.** Running twice on the same month must not create duplicates (use Gmail labels + message IDs).
 

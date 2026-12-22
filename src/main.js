@@ -509,6 +509,9 @@ function runMonthlyJobLocked_(monthOverride) {
     var missing = missingMailboxes(mailboxes.slice(1), states, month);
     if (missing.length) entry.coverage += '; not collected by their owners yet: ' + missing.join(', ');
     var result = publishMonth_(config, month, { scanned: collected.scanned || 0 }, mailboxes);
+    var reportNote = sendRunReport_(me, config, month, collected.scanned || 0, mailboxes, missing, result);
+    if (reportNote) entry.coverage += '; ' + reportNote;
+    delete result.packRows;
     entry.finishedAt = new Date();
     entry.files = result.pages || 0;
     entry.rows = result.documents || 0;
@@ -554,9 +557,10 @@ function publishMonth_(config, month, collected, mailboxes) {
   var summary = writeMonthlySummary(invoices, month);
   var pdf = createMergedInvoicePdf(invoices, month, { name: mergedPdfNameFor(month, me) });
   var folder = ensureMonthFolder(config.invoices_folder_id, month);
+  var sheetUrl = openCollectorSpreadsheet_().getUrl();
   var saved = draftMonthlyPack(summary, month, {
     folderUrl: folder.getUrl(),
-    sheetUrl: openCollectorSpreadsheet_().getUrl(),
+    sheetUrl: sheetUrl,
     pdfUrl: pdf.url || '',
     pdfFileId: pdf.fileId || ''
   }, {
@@ -579,7 +583,11 @@ function publishMonth_(config, month, collected, mailboxes) {
     draftId: saved.id,
     draftUrl: draftUrl_(saved.id),
     draftTo: saved.to,
-    draftAction: saved.action
+    draftAction: saved.action,
+    // For the run report only; taken off before the result is returned.
+    packRows: invoices,
+    folderUrl: folder.getUrl(),
+    sheetUrl: sheetUrl
   };
 }
 
@@ -595,6 +603,36 @@ function ownerErrorRecipient(ownerEmail) {
   var owner = String(ownerEmail || '').trim();
   if (owner.indexOf('@') < 1) return '';
   return owner;
+}
+
+/**
+ * Mails the run report to the person who ran the month, and only to them
+ * (TASKS.md 9.7). Settings run_report "no" turns it off. A failure to send
+ * does not fail the run; it is returned as a note for RunLog.
+ * @return {string} '' when sent or off, else what went wrong
+ */
+function sendRunReport_(me, config, month, scanned, mailboxes, missing, result) {
+  if (String(config.run_report || 'yes').trim().toLowerCase() === 'no') return '';
+  if (!me) return 'run report not sent: no runner address';
+  try {
+    var mail = buildRunReportMail({
+      to: me,
+      month: month,
+      scanned: scanned,
+      mailboxes: mailboxes,
+      missing: missing,
+      rows: result.packRows,
+      draftUrl: result.draftUrl,
+      pdfUrl: result.pdfUrl,
+      pages: result.pages,
+      sheetUrl: result.sheetUrl,
+      folderUrl: result.folderUrl
+    });
+    GmailApp.sendEmail(me, mail.subject, mail.body, { htmlBody: mail.htmlBody });
+    return '';
+  } catch (error) {
+    return 'run report not sent: ' + String(error && error.message ? error.message : error).slice(0, 200);
+  }
 }
 
 /** Sends the failure note to one address. No copy, no attachment. */

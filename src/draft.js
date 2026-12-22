@@ -110,6 +110,8 @@ function draftTotalLines_(summary) {
   var lines = [];
   for (var i = 0; i < codes.length; i++) {
     var bucket = byCurrency[codes[i]] || {};
+    // A currency whose documents have no total read (סה"כ $0.00) says nothing.
+    if (!(Number(bucket.total) || 0)) continue;
     var line = 'סה"כ ' + (draftAmount_(bucket.total, codes[i]) || draftAmount_(0, codes[i]));
     var vat = Number(bucket.vat);
     if (isFinite(vat) && vat !== 0) line += ', מתוכו מע"מ ' + draftAmount_(vat, codes[i]);

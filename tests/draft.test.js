@@ -108,3 +108,9 @@ test('the attachment limit stays under Gmail\'s 25 MB', () => {
     assert.match(caller, /pdfFileId: pdf\.fileId/, file);
   }
 });
+
+test('a currency with no total read has no total line', () => {
+  const mail = built({ summary: { included: [summary.included[0]], byCurrency: { ILS: { total: 25, vat: 0 }, USD: { total: 0, vat: 0 } } } });
+  assert.ok(mail.body.includes('סה"כ 25.00 ₪'));
+  assert.equal(mail.body.includes('$'), false);
+});

@@ -22,6 +22,7 @@ Once a month, collect all expense invoices/receipts (20–100) from the business
 7. **Label** Gmail message `invoices/processed` (or `invoices/review`).
 8. **Report**: monthly totals; list of REVIEW / NEEDS_MANUAL items.
 9. **Draft**: Gmail draft to accountant in Hebrew: opening line, a table of the documents (vendor, number, date, amount), totals per currency, the merged PDF attached (a link when over 24 MB). Never sent automatically.
+10. **Run report**: when a month finishes, a mail to the person who ran it (only to them): which mailboxes were read and how many messages, documents per mailbox by status, the documents that need a manual check and why, and links to the draft, the merged PDF, the sheet and the folder. Settings `run_report` (`yes`/`no`).
 
 ## Fields to extract
 | Field | Notes |

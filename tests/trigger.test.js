@@ -17,8 +17,15 @@ test('the monthly trigger is day 2 at 08:00 and error mail goes to the owner onl
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
   const draft = fs.readFileSync(path.join(__dirname, '..', 'src', 'draft.js'), 'utf8');
   assert.equal(draft.indexOf('sendEmail'), -1);
+  // Two sends only, both to the person who ran it: the failure note and the
+  // run report (TASKS.md 9.7). Nothing else in src sends mail.
   const sends = source.match(/sendEmail/g) || [];
-  assert.equal(sends.length, 1);
+  assert.equal(sends.length, 2);
   assert.ok(source.indexOf('GmailApp.sendEmail(to, mail.subject, mail.body)') >= 0);
+  assert.ok(source.indexOf('GmailApp.sendEmail(me, mail.subject, mail.body, { htmlBody: mail.htmlBody })') >= 0);
+  const srcDir = path.join(__dirname, '..', 'src');
+  for (const name of fs.readdirSync(srcDir).filter((f) => f.endsWith('.js') && f !== 'main.js')) {
+    assert.equal(/sendEmail|MailApp/.test(fs.readFileSync(path.join(srcDir, name), 'utf8')), false, name);
+  }
   assert.ok(source.indexOf('.onMonthDay(spec.day).atHour(spec.hour)') >= 0);
 });
