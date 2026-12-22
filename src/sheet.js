@@ -392,13 +392,23 @@ function invoiceNumberFormat(key) {
   return 'General';
 }
 
+/**
+ * Text that Sheets would take as a formula (=== מסמך ממוחשב ===, +972…)
+ * gets a leading apostrophe, so the cell keeps the text and not #ERROR!.
+ * Sheets does not return the apostrophe when the cell is read.
+ */
+function sheetTextCell(value) {
+  if (typeof value !== 'string') return value;
+  return /^[=+]|^-\d/.test(value) ? "'" + value : value;
+}
+
 function buildInvoiceRow(entry) {
   var source = entry || {};
   return INVOICE_HEADERS.map(function (key) {
     var value = source[key];
     if (value == null || value === '') return '';
     if (key === 'doc_date') return sheetDateValue(value);
-    return value;
+    return sheetTextCell(value);
   });
 }
 
@@ -548,6 +558,7 @@ if (typeof module !== 'undefined') {
     sourcesForMessage: sourcesForMessage,
     planInvoiceRows: planInvoiceRows,
     buildInvoiceRow: buildInvoiceRow,
+    sheetTextCell: sheetTextCell,
     mergeInvoiceNote_: mergeInvoiceNote_,
     sheetDateValue: sheetDateValue,
     invoiceNumberFormat: invoiceNumberFormat,

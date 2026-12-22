@@ -193,3 +193,17 @@ test('doc_date is written as one Date with yyyy-mm-dd', () => {
   assert.equal(sheet.invoiceNumberFormat('doc_date'), 'yyyy-mm-dd');
   assert.equal(sheet.buildInvoiceRow({ doc_date: '' })[column], '');
 });
+
+test('text that Sheets would read as a formula is written as text', () => {
+  assert.equal(sheet.sheetTextCell('=== מסמך ממוחשב ==='), "'=== מסמך ממוחשב ===");
+  assert.equal(sheet.sheetTextCell('+972-3-0000000'), "'+972-3-0000000");
+  assert.equal(sheet.sheetTextCell('-5 הנחה'), "'-5 הנחה");
+  assert.equal(sheet.sheetTextCell('---------- Forwarded message'), '---------- Forwarded message');
+  assert.equal(sheet.sheetTextCell('נגריית דמה'), 'נגריית דמה');
+  assert.equal(sheet.sheetTextCell(-1.4), -1.4);
+  const row = sheet.buildInvoiceRow({ vendor_name: '=== מסמך ממוחשב ===', total: 1180 });
+  assert.ok(row.includes("'=== מסמך ממוחשב ==="));
+  assert.ok(row.includes(1180));
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'ocr.js'), 'utf8');
+  assert.match(source, /sheetTextCell\(String\(text\)\)/);
+});

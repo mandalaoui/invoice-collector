@@ -645,7 +645,9 @@ function ocrCacheLookup_(rows, fileId) {
   for (var i = 1; i < grid.length; i++) {
     if (String(grid[i][0] || '') !== id) continue;
     var text = String(grid[i][2] || '');
-    if (!text) return null;
+    // A cell Sheets read as a formula (text that began with "=") holds an
+    // error, not the text: read the file again.
+    if (!text || /^#(ERROR!|NAME\?|REF!|VALUE!|N\/A|DIV\/0!|NUM!|NULL!)$/.test(text.trim())) return null;
     return { fileId: id, mimeType: String(grid[i][1] || ''), text: text, date: grid[i][3] };
   }
   return null;
@@ -676,7 +678,8 @@ function writeOcrCache_(fileId, mimeType, text) {
   if (!fileId || !text || typeof SpreadsheetApp === 'undefined') return;
   var sheet = ocrCacheSheet_();
   var values = sheet.getDataRange().getValues();
-  var row = [String(fileId), String(mimeType || ''), String(text), new Date()];
+  var cell = typeof sheetTextCell === 'function' ? sheetTextCell(String(text)) : String(text);
+  var row = [String(fileId), String(mimeType || ''), cell, new Date()];
   for (var i = 1; i < values.length; i++) {
     if (String(values[i][0] || '') === String(fileId)) {
       sheet.getRange(i + 1, 1, 1, 4).setValues([row]);

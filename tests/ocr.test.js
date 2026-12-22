@@ -266,3 +266,13 @@ test('a usable text layer is not sent to OCR', () => {
   assert.match(read.text, /INV-44190/);
   assert.match(read.text, /Total due/);
 });
+
+test('a cached text that Sheets turned into a formula error is read again', () => {
+  const grid = [['fileId', 'mimeType', 'text', 'date']];
+  for (const bad of ['#ERROR!', '#NAME?', ' #REF! ']) {
+    grid.push(['f-' + bad.trim(), 'application/pdf', bad, '']);
+    assert.equal(ocr.ocrCacheLookup_(grid, 'f-' + bad.trim()), null, bad);
+  }
+  grid.push(['ok', 'application/pdf', '#1 invoice text', '']);
+  assert.equal(ocr.ocrCacheLookup_(grid, 'ok').text, '#1 invoice text');
+});
