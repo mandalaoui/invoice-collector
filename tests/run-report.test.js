@@ -42,7 +42,7 @@ test('the run report says what was read, from which mailboxes, and what came out
   assert.equal(mail.subject, 'דוח איסוף חשבוניות 11/2026 – ' + ME);
   const lines = mail.body.split('\n');
   assert.ok(lines.includes('ההרצה של 11/2026 הסתיימה. 3 מסמכים בחבילה לרואה החשבון, מתוכם 1 לבדיקה ידנית.'));
-  assert.ok(lines.includes('התיבה ' + ME + ': 40 מיילים של 11/2026 נמצאו בחיפוש ונבדקו.'));
+  assert.ok(lines.includes('נבדקו 40 מיילים של 11/2026 בתיבה ' + ME + '.'));
   assert.ok(lines.includes('נכללו גם המסמכים שכבר נאספו מ: ' + BAR + '.'));
   assert.ok(lines.includes(ME + ' | 3 | 2 | 1 | 1 | 0'));
   assert.ok(lines.includes(BAR + ' | 2 | 1 | 0 | 0 | 1'));
@@ -57,6 +57,8 @@ test('the run report says what was read, from which mailboxes, and what came out
 test('the HTML report is right to left and escapes text from documents', () => {
   const html = built().htmlBody;
   assert.ok(html.startsWith('<div dir="rtl"'));
+  // The address is marked left to right, after the Hebrew, so the line does not turn around.
+  assert.ok(html.includes('בתיבה <span dir="ltr">' + ME + '</span>.'));
   assert.ok(html.includes('מאפיית &lt;דמה&gt;'));
   assert.equal(html.includes('<דמה>'), false);
   assert.ok(html.includes('href="https://drive.google.com/file/d/pdf1/view"'));

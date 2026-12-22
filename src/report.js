@@ -435,8 +435,11 @@ function buildRunReportMail(input) {
       var bucket = summary.byCurrency[code];
       return 'סה"כ ' + runReportMoney_(bucket.total, code) + (bucket.vat ? ', מתוכו מע"מ ' + runReportMoney_(bucket.vat, code) : '');
     });
-  var scannedLine =
-    'התיבה ' + to + ': ' + (Number(source.scanned) || 0) + ' מיילים של ' + label + ' נמצאו בחיפוש ונבדקו.';
+  // The address comes last: an English address before a colon and a number
+  // turns the Hebrew line around in Gmail.
+  var scannedCount = Number(source.scanned) || 0;
+  var scannedLead = 'נבדקו ' + scannedCount + ' מיילים של ' + label + ' בתיבה ';
+  var scannedLine = scannedLead + to + '.';
   var extras = mailboxes.slice(1);
   var missing = source.missing || [];
   var extraLine = extras.length
@@ -500,7 +503,11 @@ function buildRunReportMail(input) {
   }
   var html = ['<div dir="rtl" style="font-family:Arial,sans-serif;text-align:right;">'];
   html.push('<p>שלום,</p>', '<p>' + runReportEscape_(opening) + '</p>');
-  html.push('<h3>מה נסרק</h3>', '<p>' + runReportEscape_(scannedLine) + (extraLine ? '<br>' + runReportEscape_(extraLine) : '') + '</p>');
+  html.push(
+    '<h3>מה נסרק</h3>',
+    '<p>' + runReportEscape_(scannedLead) + '<span dir="ltr">' + runReportEscape_(to) + '</span>.' +
+      (extraLine ? '<br>' + runReportEscape_(extraLine) : '') + '</p>'
+  );
   html.push(table(boxHead, boxRows));
   for (i = 0; i < totals.length; i++) html.push('<p><b>' + runReportEscape_(totals[i]) + '</b></p>');
   if (reviewRows.length) html.push('<h3>לבדיקה ידנית</h3>', table(reviewHead, reviewRows));
