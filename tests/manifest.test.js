@@ -48,3 +48,10 @@ test('task 0.1 directories exist', () => {
     assert.equal(fs.statSync(path.join(root, dir)).isDirectory(), true);
   }
 });
+
+test('the run page runs as the visitor, for the domain only, also after a push', () => {
+  // The live project's run page is a web app; a push replaces the manifest,
+  // so these settings must be here or the push drops them.
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'src', 'appsscript.json'), 'utf8'));
+  assert.deepEqual(manifest.webapp, { executeAs: 'USER_ACCESSING', access: 'DOMAIN' });
+});
