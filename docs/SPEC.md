@@ -5,7 +5,7 @@ Once a month, collect all expense invoices/receipts (20–100) from the business
 1. A monthly Drive folder with all original files.
 2. A Google Sheet summary for the accountant.
 3. One merged PDF (optional, generated from originals, originals untouched).
-4. A Gmail draft to the accountant with links (human sends).
+4. A Gmail draft to the accountant with the merged PDF attached (human sends).
 
 ## Inputs
 - Gmail messages in the target month matching search queries from Settings (e.g. `has:attachment (חשבונית OR קבלה OR invoice OR receipt)`), plus a whitelist of known vendor senders.
@@ -21,7 +21,7 @@ Once a month, collect all expense invoices/receipts (20–100) from the business
 6. **Write** a row per document to `Invoices` sheet. Low confidence (< threshold) → status `REVIEW`.
 7. **Label** Gmail message `invoices/processed` (or `invoices/review`).
 8. **Report**: monthly totals; list of REVIEW / NEEDS_MANUAL items.
-9. **Draft**: Gmail draft to accountant with folder link + sheet link. Never sent automatically.
+9. **Draft**: Gmail draft to accountant in Hebrew: opening line, a table of the documents (vendor, number, date, amount), totals per currency, the merged PDF attached (a link when over 24 MB). Never sent automatically.
 
 ## Fields to extract
 | Field | Notes |

@@ -506,7 +506,8 @@ function publishMonth_(config, month, collected, mailboxes) {
   var saved = draftMonthlyPack(summary, month, {
     folderUrl: folder.getUrl(),
     sheetUrl: openCollectorSpreadsheet_().getUrl(),
-    pdfUrl: pdf.url || ''
+    pdfUrl: pdf.url || '',
+    pdfFileId: pdf.fileId || ''
   }, {
     coverage: {
       scanned: collected && collected.scanned ? collected.scanned : 0,

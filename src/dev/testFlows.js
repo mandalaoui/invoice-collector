@@ -130,7 +130,7 @@ function testPhase4() {
     var folder = DriveApp.getFolderById(getConfig().invoices_folder_id);
     Logger.log('testPhase4 step 2: snapshot %s', folder.getName());
     var before = folderSnapshot_(folder);
-    var sentPack = sentCount_('Invoices ' + month);
+    var sentPack = sentCount_(draftSubject_(month, ''));
     var sentError = sentCount_('Invoice Collector failed ' + month);
 
     Logger.log('testPhase4 step 3: first publish');
@@ -141,17 +141,22 @@ function testPhase4() {
       throw new Error('draft went to ' + second.draftTo);
     }
     if (second.draftAction !== 'update') throw new Error('second draft action is ' + second.draftAction);
-    if (sentCount_('Invoices ' + month) !== sentPack) throw new Error('a pack mail was sent');
+    if (sentCount_(draftSubject_(month, '')) !== sentPack) throw new Error('a pack mail was sent');
     if (sentCount_('Invoice Collector failed ' + month) !== sentError) throw new Error('an error mail was sent');
 
     var message = GmailApp.getDraft(second.draftId).getMessage();
     var to = String(message.getTo() || '').toLowerCase();
     if (to.indexOf(me.toLowerCase()) < 0) throw new Error('draft To is ' + message.getTo());
     var body = message.getPlainBody();
-    var sheetUrl = openCollectorSpreadsheet_().getUrl();
-    if (body.indexOf(folder.getUrl()) < 0) throw new Error('draft is missing the folder link');
-    if (body.indexOf(sheetUrl) < 0) throw new Error('draft is missing the sheet link');
-    if (!second.pdfUrl || body.indexOf(second.pdfUrl) < 0) throw new Error('draft is missing the pdf link');
+    // TASKS.md 9.5: a Hebrew body with a table, the merged PDF attached (or its link when too large).
+    if (body.indexOf('שלום,') < 0 || body.indexOf('ספק | מספר מסמך | תאריך | סכום') < 0) {
+      throw new Error('draft is missing the opening or the table');
+    }
+    if (/Folder:|Sheet:|Coverage:|pages to keep/.test(body)) throw new Error('draft has technical lines');
+    var attached = message.getAttachments().length;
+    if (!attached && (!second.pdfUrl || body.indexOf(second.pdfUrl) < 0)) {
+      throw new Error('draft has neither the pdf attached nor its link');
+    }
 
     var invoices = rowsForMonth(readInvoiceRows(), month);
     var exclusion = phase4Exclusions_(invoices);
@@ -245,7 +250,7 @@ function testPhase6() {
     var month = FIXTURE_EXPECTED.month;
     writeSettingValue_('month', month);
     Logger.log('testPhase6 step 3: test run draft to %s', me);
-    var sentPack = sentCount_('Invoices ' + month);
+    var sentPack = sentCount_(draftSubject_(month, ''));
     var sentError = sentCount_('Invoice Collector failed ' + month);
     var folder = DriveApp.getFolderById(getConfig().invoices_folder_id);
     var officialName = month + '_merged.pdf';
@@ -264,7 +269,7 @@ function testPhase6() {
     if (String(message.getTo() || '').toLowerCase().indexOf(me.toLowerCase()) < 0) {
       throw new Error('draft To is ' + message.getTo());
     }
-    if (sentCount_('Invoices ' + month) !== sentPack) throw new Error('a pack mail was sent');
+    if (sentCount_(draftSubject_(month, '')) !== sentPack) throw new Error('a pack mail was sent');
     if (sentCount_('Invoice Collector failed ' + month) !== sentError) throw new Error('an error mail was sent');
     var officialAfter = fileStamp_(folder, officialName);
     if (officialBefore.id !== officialAfter.id || officialBefore.size !== officialAfter.size) {

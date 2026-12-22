@@ -124,7 +124,8 @@ function testRun() {
     var savedDraft = draftMonthlyPack(summary, month, {
       folderUrl: folder.getUrl(),
       sheetUrl: openCollectorSpreadsheet_().getUrl(),
-      pdfUrl: pdf.url || ''
+      pdfUrl: pdf.url || '',
+      pdfFileId: pdf.fileId || ''
     }, {
       coverage: {
         scanned: collected.scanned || 0,
