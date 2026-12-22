@@ -1,5 +1,5 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '7';
+var EXTRACT_VERSION = '8';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -1278,6 +1278,58 @@ function noticeWithoutInvoice(text) {
   return { status: 'NOT_INVOICE', notes: 'check for invoice' };
 }
 
+/** Below this many characters a file was not really read: it stays REVIEW. */
+var UNREAD_TEXT_CHARS = 40;
+/** Above this many characters a file with no invoice title is a long document. */
+var LONG_DOCUMENT_CHARS = 15000;
+
+/**
+ * A line that is an invoice title: starts with a doc-type phrase or with
+ * Invoice / Receipt / Credit note. A line in visual order (reversed Hebrew)
+ * counts too, so a reversed invoice is not thrown out.
+ * @return {boolean}
+ */
+function hasInvoiceTitle_(text, config) {
+  var phrases = docTypePhrases_(config);
+  var lines = extractLines_(text);
+  var i;
+  for (i = 0; i < lines.length; i++) {
+    if (titleTypeOnLine_(lines[i], phrases)) return true;
+    if (titleTypeOnLine_(reverseExtract_(lines[i]), phrases)) return true;
+    if (/^(tax\s+)?(invoice|receipt|credit\s+note)\b/i.test(lines[i])) return true;
+  }
+  return !!englishInvoiceTitle_(lines);
+}
+
+/**
+ * A file or mail body that is not an invoice at all: a spec chapter, a plan,
+ * a mail that only talks about an invoice. Such a row stays on the sheet as
+ * NOT_INVOICE, with the reason, and is left out of the pack. The original
+ * file is kept as it is.
+ * @param {string} text the document text
+ * @param {Object} fields extractInvoice() result
+ * @param {Object} config
+ * @param {string=} source attachment, link, email_body
+ * @return {{status: string, notes: string}|null}
+ */
+function notInvoiceNotice(text, fields, config, source) {
+  var flat = normalizeExtractText(text);
+  if (flat.replace(/\s/g, '').length < UNREAD_TEXT_CHARS) return null;
+  var doc = fields || {};
+  var hasTotal = doc.total != null && doc.total !== '';
+  var title = hasInvoiceTitle_(flat, config);
+  if (source === 'email_body' || source === 'body-pdf') {
+    if (title && hasTotal) return null;
+    return { status: 'NOT_INVOICE', notes: 'not an invoice: mail text without an invoice title and a total' };
+  }
+  if (title) return null;
+  if (flat.length > LONG_DOCUMENT_CHARS) {
+    return { status: 'NOT_INVOICE', notes: 'not an invoice: long document without an invoice title' };
+  }
+  if (!hasTotal) return { status: 'NOT_INVOICE', notes: 'not an invoice: no invoice title and no total' };
+  return null;
+}
+
 function classifyInvoice(fields, config, existing) {
   var settings = config || {};
   var doc = fields || {};
@@ -1362,6 +1414,7 @@ if (typeof module !== 'undefined') {
     invoiceRowsFromText: invoiceRowsFromText,
     keywordPages: keywordPages,
     noticeWithoutInvoice: noticeWithoutInvoice,
+    notInvoiceNotice: notInvoiceNotice,
     classifyInvoice: classifyInvoice,
     applyClassification: applyClassification
   };

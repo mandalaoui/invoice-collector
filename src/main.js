@@ -132,7 +132,10 @@ function storeClientPlan_(plan, month, settings, existing, folder, config, mailb
   var i;
   for (i = 0; i < rows.length; i++) {
     var fields = rows[i];
-    var notice = rows.length === 1 ? noticeWithoutInvoice(read.text) : null;
+    // A file split into several invoices has a title on each, so only a
+    // single document can turn out to be no invoice at all.
+    var notice =
+      rows.length === 1 ? noticeWithoutInvoice(read.text) || notInvoiceNotice(read.text, fields, settings, plan.source) : null;
     // Duplicates count within this person's rows: their pack is theirs alone.
     applyClassification(fields, classifyInvoice(fields, settings, rowsOfMailbox(existing, mailbox)), notice);
     fields.extract_version = EXTRACT_VERSION;
