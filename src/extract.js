@@ -1215,14 +1215,15 @@ var MONEY_IN_TEXT_ = /\d{1,3}(?:,\d{3})+\.\d\d(?!\d)|\d+\.\d\d(?!\d)/g;
  * Before VAT, VAT and total that add up at the VAT rate, anywhere in the
  * text: for an invoice whose labels and amounts sit in other columns or
  * lines. The largest total wins. Only money-shaped amounts count, so ids
- * and codes cannot make a match.
+ * and codes cannot make a match, and they must add up to the agora (VAT
+ * within 5 agorot of the rate), so small numbers do not match by chance.
  * @return {{before: Object, vat: Object, total: Object}|null}
  */
-function moneyTripleInText_(lines, rate, tolerance) {
+function moneyTripleInText_(lines, rate) {
   var ratio = Number(rate);
   if (!isFinite(ratio) || ratio <= 0) ratio = 0.18;
-  var tol = Number(tolerance);
-  if (!isFinite(tol)) tol = 1;
+  var vatTol = 0.05;
+  var sumTol = 0.015;
   var found = [];
   for (var i = 0; i < lines.length && found.length < 80; i++) {
     var line = String(lines[i]);
@@ -1238,9 +1239,9 @@ function moneyTripleInText_(lines, rate, tolerance) {
   for (var a = 0; a < found.length; a++) {
     for (var v = 0; v < found.length; v++) {
       if (found[v].value >= found[a].value) continue;
-      if (Math.abs(found[a].value * ratio - found[v].value) > tol) continue;
+      if (Math.abs(found[a].value * ratio - found[v].value) > vatTol) continue;
       for (var t = 0; t < found.length; t++) {
-        if (Math.abs(found[a].value + found[v].value - found[t].value) > tol) continue;
+        if (Math.abs(found[a].value + found[v].value - found[t].value) > sumTol) continue;
         if (best && best.total.value >= found[t].value) continue;
         best = {
           before: { value: found[a].value, keyword: 'sum', line: found[a].line },
@@ -1303,10 +1304,15 @@ function explainInvoice(text, config, context) {
   var fitted = fitMoneyToTotal_(before, vat, total, settings.vat_rate, settings.amount_tolerance);
   before = fitted.before;
   vat = fitted.vat;
-  if (!vatCheckPasses_(before.value, vat.value, total.value, settings.vat_rate, settings.amount_tolerance)) {
+  if (
+    !vatCheckPasses_(before.value, vat.value, total.value, settings.vat_rate, settings.amount_tolerance) &&
+    hasInvoiceTitle_(text, settings)
+  ) {
     // Labels and amounts in other columns: take three amounts that add up at
-    // the rate, when the total found is missing or is one of them.
-    var triple = moneyTripleInText_(lines, settings.vat_rate, settings.amount_tolerance);
+    // the rate, when the total found is missing or is one of them. Only on a
+    // document titled as an invoice: a work account or a mail must not gain
+    // a total and with it a place in the pack.
+    var triple = moneyTripleInText_(lines, settings.vat_rate);
     var tol = Number(settings.amount_tolerance);
     if (!isFinite(tol)) tol = 1;
     if (

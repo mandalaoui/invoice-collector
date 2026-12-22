@@ -68,6 +68,16 @@ function testReversedHebrew() {
         row.total === '' || row.total == null ? '-' : row.total,
         fields.total == null ? '-' : fields.total
       );
+      var had = Number(row.total);
+      if (row.total !== '' && row.total != null && isFinite(had) && (fields.total == null || Math.abs(fields.total - had) > 1)) {
+        // The total got lost when the text was turned: show the money lines, raw and turned, to fix the rule.
+        var money = /₪|\d[\d,]*\.\d\d|מע"מ|מ"עמ|סה"כ|כ"הס/;
+        for (n = 0; n < rawLines.length; n++) {
+          if (!money.test(rawLines[n])) continue;
+          Logger.log('testReversedHebrew   raw  %s | %s', n, rawLines[n].slice(0, 160));
+          Logger.log('testReversedHebrew   now  %s | %s', n, String(nowLines[n] || '').slice(0, 160));
+        }
+      }
     }
     reversedCheck_(results, 'month files checked', true, month + ': ' + cached + ' cached files, ' + turned + ' turned around');
   } catch (error) {

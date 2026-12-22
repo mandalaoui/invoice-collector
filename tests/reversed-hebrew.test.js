@@ -123,3 +123,13 @@ test('three amounts that add up at the rate fill in for labels in other columns,
   ].join('\n');
   assert.equal(extract.extractInvoice(items, settings(), {}).total, 2950);
 });
+
+test('the amounts that add up are used only on an invoice, and only to the agora', () => {
+  // A work account (no invoice title) keeps having no total, so it stays NOT_INVOICE.
+  const account = ['שם קבלן: סטודיו דמה', '98,700.00 ₪ סכום', '116,466.00 ₪ 17,766.00 ₪', 'סה"כ'].join('\n');
+  assert.equal(extract.extractInvoice(account, settings(), {}).total, null);
+  // Small numbers that add up only roughly (39.45 + 6.43 is not 46.59) do not count.
+  const rough = ['חשבונית מס 70004', 'מחיר 39.45', 'מע"מ? 6.43 שורה', 'אחר 46.59'].join('\n');
+  const fields = extract.extractInvoice(rough, settings(), {});
+  assert.notDeepEqual([fields.amount_before_vat, fields.vat_amount, fields.total], [39.45, 6.43, 46.59]);
+});
