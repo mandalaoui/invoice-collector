@@ -1,5 +1,5 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '8';
+var EXTRACT_VERSION = '9';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -239,7 +239,7 @@ function parseAmounts_(line) {
   var cleaned = stripDates_(line).replace(/\d+(?:\.\d+)?\s*%/g, ' ');
   var detailed = /-?\d{1,3}(?:,\d{3})+(?:\.\d+)?-?|-?\d+\.\d+-?/g;
   var found = collectAmounts_(cleaned, detailed);
-  if (!found.length) found = collectAmounts_(cleaned, /-?\d{1,6}-?/g);
+  if (!found.length) found = collectAmounts_(cleaned, PLAIN_NUMBER_);
   if (!found.length) return null;
   var best = found[0];
   for (var i = 1; i < found.length; i++) {
@@ -252,15 +252,39 @@ function listAmounts_(slice) {
   var cleaned = stripDates_(slice).replace(/\d+(?:\.\d+)?\s*%/g, ' ');
   var detailed = /-?\d{1,3}(?:,\d{3})+(?:\.\d+)?-?|-?\d+\.\d+-?/g;
   var found = collectAmounts_(cleaned, detailed);
-  if (!found.length) found = collectAmounts_(cleaned, /-?\d{1,6}-?/g);
+  if (!found.length) found = collectAmounts_(cleaned, PLAIN_NUMBER_);
   return found;
+}
+
+/** A whole number with no separators: an amount only up to 6 digits. */
+var PLAIN_NUMBER_ = /-?\d+-?/g;
+var PLAIN_AMOUNT_DIGITS_ = 6;
+
+/**
+ * A number that is only a piece of an id or a code is not an amount:
+ * 516963246 (a company id), SO26010252 (an order), IL516963246. A plain
+ * number touching a letter or a longer run of digits is skipped, and so is
+ * any number that starts in the middle of a digit run.
+ */
+function partOfLongerToken_(line, start, end, plain) {
+  var before = start > 0 ? line.charAt(start - 1) : '';
+  var after = end < line.length ? line.charAt(end) : '';
+  if (/\d/.test(before)) return true;
+  if (!plain) return false;
+  return /[A-Za-z]/.test(before) || /[A-Za-z\d]/.test(after);
 }
 
 function collectAmounts_(line, pattern) {
   var found = [];
   var match;
+  pattern.lastIndex = 0;
   while ((match = pattern.exec(line))) {
     var token = match[0];
+    var plain = !/[.,]/.test(token);
+    var start = match.index + (token.charAt(0) === '-' ? 1 : 0);
+    var end = match.index + token.length - (token.length > 1 && token.charAt(token.length - 1) === '-' ? 1 : 0);
+    if (partOfLongerToken_(line, start, end, plain)) continue;
+    if (plain && token.replace(/[^\d]/g, '').length > PLAIN_AMOUNT_DIGITS_) continue;
     var negative = token.charAt(0) === '-' || token.charAt(token.length - 1) === '-';
     var digits = token.replace(/[^\d]/g, '');
     if (digits.length >= 9 && token.indexOf('.') < 0) continue;
@@ -993,6 +1017,31 @@ function pickVatAmount_(candidates, total, rate, tolerance) {
   return best;
 }
 
+/**
+ * Amounts that cannot belong to the total are left empty instead of kept:
+ * VAT above the full-rate share of the total, or a before-VAT amount above
+ * the total or below total / (1 + rate) (an 18 read from "מע\"מ 18").
+ * The row then stays REVIEW for the missing breakdown.
+ * @return {{before: Object, vat: Object}} hits
+ */
+function fitMoneyToTotal_(before, vat, total, rate, tolerance) {
+  var out = { before: before, vat: vat };
+  if (!total || total.value == null || total.value === '') return out;
+  var tol = Number(tolerance);
+  if (!isFinite(tol)) tol = 1;
+  var whole = Math.abs(Number(total.value));
+  if (!isFinite(whole) || whole <= tol) return out;
+  var maxVat = expectedVatFromTotal_(whole, rate);
+  if (vat && vat.value != null && maxVat != null && Math.abs(Number(vat.value)) > maxVat + tol) {
+    out.vat = emptyHit_();
+  }
+  if (before && before.value != null && maxVat != null) {
+    var amount = Math.abs(Number(before.value));
+    if (amount > whole + tol || amount < whole - maxVat - tol) out.before = emptyHit_();
+  }
+  return out;
+}
+
 function vatCheckPasses_(before, vat, total, rate, tolerance) {
   if (vat == null || total == null) return false;
   var tol = Number(tolerance);
@@ -1040,6 +1089,9 @@ function explainInvoice(text, config, context) {
         settings.vat_rate,
         settings.amount_tolerance
       );
+  var fitted = fitMoneyToTotal_(before, vat, total, settings.vat_rate, settings.amount_tolerance);
+  before = fitted.before;
+  vat = fitted.vat;
   var docType = findDocTypeHit_(text, settings);
   var docNumber = findDocNumberHit_(lines, settings, docType.value);
   var docDate = findDateHit_(lines, settings);

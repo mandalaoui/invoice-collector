@@ -1,0 +1,13 @@
+Invoice
+Invoice number DUMMY-0004
+Date of issue November 3, 2026
+Northwind Models, Inc.
+Bill to
+Studio Dummy Ltd
+IL VAT 990100091
+Description Qty Unit price Amount
+Model usage 1 ₪635.24 ₪635.24
+Subtotal ₪635.24
+Total ₪635.24
+Amount due ₪635.24
+Fictional document for software tests.
