@@ -784,11 +784,17 @@ function readDriveFileText(file) {
   var fileId = file.getId ? file.getId() : '';
   var cached = readOcrCache_(fileId);
   if (cached && cached.text) {
-    return { text: cached.text, source: 'cache', name: fileName, mimeType: cached.mimeType || mime };
+    return { text: inLogicalOrder_(cached.text), source: 'cache', name: fileName, mimeType: cached.mimeType || mime };
   }
   var read = readDriveFileUncached_(file);
+  if (read && read.text) read.text = inLogicalOrder_(read.text);
   if (fileId && read && read.text) writeOcrCache_(fileId, read.mimeType || mime, read.text);
   return read;
+}
+
+/** Reversed or shifted Hebrew from Drive, back in reading order (extract.js). */
+function inLogicalOrder_(text) {
+  return typeof logicalHebrewText === 'function' ? logicalHebrewText(text) : text;
 }
 
 function readDriveFileUncached_(file) {

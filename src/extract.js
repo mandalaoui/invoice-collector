@@ -1,11 +1,115 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '9';
+var EXTRACT_VERSION = '10';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
  * Keywords, the company id, the VAT rate, and the month come from config
  * (the Settings sheet). No Google services.
  */
+
+var HEBREW_FINALS_ = 'ךםןףץ';
+var HEBREW_NOT_LAST_ = 'כמנפצ';
+var SHIFTED_HEBREW_ = /[\u02a0-\u02ba]/g;
+var SHIFTED_HEBREW_OFFSET_ = 0x330;
+
+/** Hebrew that came out as IPA letters (ʤʰʥʮʩʣ): moved back by 0x330. */
+function unshiftHebrew_(line) {
+  var found = line.match(SHIFTED_HEBREW_) || [];
+  if (found.length < 3) return line;
+  return line.replace(SHIFTED_HEBREW_, function (ch) {
+    return String.fromCharCode(ch.charCodeAt(0) + SHIFTED_HEBREW_OFFSET_);
+  });
+}
+
+/**
+ * 1 when a word reads in logical order (final letter last), -1 when it reads
+ * reversed (final letter first, or כ/מ/נ/פ/צ last), 0 when it tells nothing.
+ * Abbreviations (מע"מ, ח.פ) tell nothing.
+ */
+function hebrewWordOrder_(token) {
+  var core = String(token || '').replace(/^[^\u05d0-\u05ea]+|[^\u05d0-\u05ea]+$/g, '');
+  if (!/^[\u05d0-\u05ea]{2,}$/.test(core)) return 0;
+  var first = core.charAt(0);
+  var last = core.charAt(core.length - 1);
+  if (HEBREW_FINALS_.indexOf(first) >= 0 || HEBREW_NOT_LAST_.indexOf(last) >= 0) return -1;
+  if (HEBREW_FINALS_.indexOf(last) >= 0) return 1;
+  return 0;
+}
+
+function lineOrderVotes_(line) {
+  var votes = { logical: 0, reversed: 0 };
+  var tokens = line.split(/\s+/);
+  for (var i = 0; i < tokens.length; i++) {
+    var vote = hebrewWordOrder_(tokens[i]);
+    if (vote > 0) votes.logical++;
+    if (vote < 0) votes.reversed++;
+  }
+  return votes;
+}
+
+/**
+ * One reversed word back to logical order. Letters and digits are flipped
+ * (כ"הס -> סה"כ, 00.081,1 -> 1,180.00); a word glued to a number keeps
+ * the two apart (השרומ204696249 -> מורשה 942696402); punctuation at the
+ * edges stays where Drive put it (םכרפסמ: -> מספרכם:). English words and
+ * addresses are left alone.
+ */
+function flipReversedToken_(token) {
+  if (!/[\u05d0-\u05ea\d]/.test(token) || /[A-Za-z@]/.test(token)) return token;
+  var lead = /^[^\u05d0-\u05ea\d]*/.exec(token)[0];
+  var rest = token.slice(lead.length);
+  var trail = /[^\u05d0-\u05ea\d]*$/.exec(rest)[0];
+  var core = rest.slice(0, rest.length - trail.length);
+  var parts = core.match(/\d[\d.,\/:-]*\d|\d|[^\d]+/g) || [];
+  var out = '';
+  for (var i = 0; i < parts.length; i++) {
+    if (i > 0 && /\d/.test(parts[i]) !== /\d/.test(parts[i - 1])) out += ' ';
+    out += parts[i].split('').reverse().join('');
+  }
+  return lead + out + trail;
+}
+
+function flipReversedLine_(line) {
+  return line
+    .split(/(\s+)/)
+    .map(function (part) {
+      return /^\s+$/.test(part) ? part : flipReversedToken_(part);
+    })
+    .join('');
+}
+
+/**
+ * Text from Drive in visual order (תינובשח סמ רפסמ for חשבונית מס מספר,
+ * digits flipped too) back to logical order, word by word; word order is
+ * kept. In a document that reads reversed, a line is flipped unless it has
+ * more logical words; elsewhere only a line with clearly reversed words is. Shifted Hebrew is moved back first.
+ * Logical text comes back unchanged, so running it twice does nothing.
+ * @param {string} text
+ * @return {string}
+ */
+function logicalHebrewText(text) {
+  var lines = String(text || '')
+    .replace(/[\u200e\u200f\u202a-\u202e]/g, '')
+    .split('\n')
+    .map(unshiftHebrew_);
+  var votes = [];
+  var doc = { logical: 0, reversed: 0 };
+  var i;
+  for (i = 0; i < lines.length; i++) {
+    votes.push(lineOrderVotes_(lines[i]));
+    doc.logical += votes[i].logical;
+    doc.reversed += votes[i].reversed;
+  }
+  var docReversed = doc.reversed >= 3 && doc.reversed > 2 * doc.logical;
+  for (i = 0; i < lines.length; i++) {
+    // One stray clue (בעמ with its quote lost) must not flip a normal line.
+    var flip = docReversed
+      ? votes[i].reversed >= votes[i].logical
+      : votes[i].reversed >= 2 && votes[i].reversed > 2 * votes[i].logical;
+    if (flip) lines[i] = flipReversedLine_(lines[i]);
+  }
+  return lines.join('\n');
+}
 
 function normalizeExtractText(text) {
   return String(text || '')
@@ -1460,6 +1564,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     EXTRACT_VERSION: EXTRACT_VERSION,
     normalizeExtractText: normalizeExtractText,
+    logicalHebrewText: logicalHebrewText,
     extractInvoice: extractInvoice,
     explainInvoice: explainInvoice,
     splitDocuments: splitDocuments,
