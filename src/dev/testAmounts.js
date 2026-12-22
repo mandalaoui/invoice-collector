@@ -90,6 +90,15 @@ function testAmounts() {
         before,
         after
       );
+      if (row.status === 'OK' && now.total == null) {
+        // A checked invoice lost its total: show its money lines, to fix the rule.
+        var lines = String(read.text || '').split('\n');
+        for (var n = 0; n < lines.length; n++) {
+          if (/₪|\d[\d,]*\.\d\d|מע"מ|מ"עמ|סה"כ|כ"הס|\d{1,3},\d{3}/.test(lines[n])) {
+            Logger.log('testAmounts   line %s | %s', n, lines[n].slice(0, 160));
+          }
+        }
+      }
     }
     Logger.log(
       'testAmounts sums (all statuses): VAT %s -> %s, total %s -> %s',
