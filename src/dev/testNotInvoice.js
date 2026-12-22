@@ -27,7 +27,9 @@ function testNotInvoice() {
     var cfg = getConfig();
     Logger.log('testNotInvoice step 1: fictional samples');
     var spec = [];
-    for (var s = 0; s < 80; s++) {
+    // Over LONG_DOCUMENT_CHARS (15000): a spec chapter often has a "סה"כ" quantity,
+    // so it is caught by its length and the missing invoice title, not by a missing total.
+    for (var s = 0; s < 200; s++) {
       spec.push('40.0' + (s % 9) + ' מדידה ותשלום. המדידה נטו לפי מ"ק. סה"כ כמות משוערת 1,250 מ"ק לפי כתב הכמויות.');
     }
     var specText = 'פרק 40 - עבודות בטון (פיקטיבי)\n' + spec.join('\n');
@@ -78,12 +80,13 @@ function testNotInvoice() {
       var notice = notInvoiceNotice(read.text, extractInvoice(read.text, cfg, {}), cfg, notInvoiceSourceKind_(row.source));
       if (notice) dropped++;
       Logger.log(
-        'testNotInvoice %s | %s | was %s | %s | %s',
+        'testNotInvoice %s | %s | was %s | %s | %s %s',
         notice ? 'DROP' : 'keep',
         row.mailbox || '',
         row.status || '',
         String(row.vendor_name || '').slice(0, 40),
-        notice ? notice.notes : ''
+        notice ? notice.notes : '',
+        notice ? row.file_link || '' : ''
       );
     }
     notInvoiceCheck_(results, 'month files judged', judged > 0 || rows.length === 0, month + ': ' + judged + ' files, ' + dropped + ' NOT_INVOICE, ' + unread + ' unreadable');
