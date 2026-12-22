@@ -205,6 +205,8 @@ function collectClientMonth(config, limit) {
   var seen = {};
   var processed = 0;
   var written = 0;
+  var files = 0;
+  var rateLimited = '';
   var folder = null;
   var finished = stored.done.slice();
   for (var i = 0; i < capped.length; i++) {
@@ -238,7 +240,16 @@ function collectClientMonth(config, limit) {
       continue;
     }
     if (!rowAlreadyStored_(existing, key)) {
-      var stored = storeClientPlan_(item, plan.month, settings, existing, folder, source, mailbox);
+      try {
+        var stored = storeClientPlan_(item, plan.month, settings, existing, folder, source, mailbox);
+      } catch (error) {
+        // Drive's OCR quota (after its own retries): end the batch here and
+        // continue later. The item is not finished, so it runs again.
+        if (!isDriveRateLimit_(error)) throw error;
+        rateLimited = String(error && error.message ? error.message : error).slice(0, 200);
+        break;
+      }
+      files++;
       folder = stored.folder;
       var storedRows = stored.rows || [stored.row];
       var s;
@@ -253,6 +264,8 @@ function collectClientMonth(config, limit) {
     month: plan.month,
     messages: processed,
     rows: written,
+    files: files,
+    rateLimited: rateLimited,
     queryLogs: searched.queryLogs,
     scanned: searched.messages.length,
     coverage: coverage,
@@ -310,24 +323,37 @@ function remainingMessageCount(plans, finished) {
 
 var CONTINUE_TRIGGER_HANDLER = 'continueMonthlyJob';
 var CONTINUE_DELAY_MS = 60 * 1000;
+/** After Drive's OCR quota is hit, the next batch waits this long. */
+var OCR_WAIT_MS = 10 * 60 * 1000;
+/** Batches in a row that may stop on the OCR quota before the run fails (about an hour). */
+var OCR_WAIT_LIMIT = 6;
 var MONTHLY_PROGRESS_PROPERTY = 'MONTHLY_PROGRESS';
 
 /**
  * complete: nothing is left, publish the month.
  * partial: messages are left and this run moved forward, so continue.
+ * ocr_wait: the batch stopped on Drive's OCR quota; continue after OCR_WAIT_MS.
+ * ocr_limit: the quota stopped OCR_WAIT_LIMIT batches in a row.
  * stuck: messages are left and the count did not drop since the last
  * partial run of the same month.
- * @param {{messages?: number, remaining?: number}} collected
- * @param {{month: string, remaining: number}|null} previous
+ * @param {{messages?: number, remaining?: number, rateLimited?: string}} collected
+ * @param {{month: string, remaining: number, ocrWaits?: number}|null} previous
  * @param {string} month
  * @return {string}
  */
 function monthlyRunState(collected, previous, month) {
   var remaining = Number(collected && collected.remaining) || 0;
   if (remaining <= 0) return 'complete';
+  if (collected.rateLimited) return ocrWaitsBefore(previous, month) >= OCR_WAIT_LIMIT ? 'ocr_limit' : 'ocr_wait';
   if (!(Number(collected.messages) > 0)) return 'stuck';
   if (previous && previous.month === month && remaining >= Number(previous.remaining)) return 'stuck';
   return 'partial';
+}
+
+/** Batches of `month` in a row that stopped on the OCR quota. */
+function ocrWaitsBefore(previous, month) {
+  if (!previous || previous.month !== month) return 0;
+  return Number(previous.ocrWaits) || 0;
 }
 
 function readMonthlyProgress_() {
@@ -359,9 +385,9 @@ function removeContinueTriggers_() {
 }
 
 /** One pending continuation at most. */
-function scheduleContinueRun_() {
+function scheduleContinueRun_(delayMs) {
   removeContinueTriggers_();
-  ScriptApp.newTrigger(CONTINUE_TRIGGER_HANDLER).timeBased().after(CONTINUE_DELAY_MS).create();
+  ScriptApp.newTrigger(CONTINUE_TRIGGER_HANDLER).timeBased().after(delayMs || CONTINUE_DELAY_MS).create();
 }
 
 /** Trigger handler: the next batch of an unfinished month. */
@@ -412,13 +438,15 @@ function newRunLogEntry_(config, mailbox) {
   };
 }
 
+/** Writes `error` to the run's RunLog row, or adds the row when the run failed before writing it. */
 function failRunLog_(logRow, entry, error) {
   var message = error && error.message ? String(error.message) : String(error);
   entry.finishedAt = new Date();
   entry.errors = message.slice(0, 500);
   entry.status = 'error';
   try {
-    updateRunLog_(logRow, entry);
+    if (logRow) updateRunLog_(logRow, entry);
+    else beginRunLog_(entry);
   } catch (ignore) {}
 }
 
@@ -427,31 +455,53 @@ function failRunLog_(logRow, entry, error) {
  * rows plus the rows of their extra mailboxes that are already collected.
  */
 function runMonthlyJobLocked_(monthOverride) {
-  var config = getConfig();
-  var month = monthOverride || resolveCollectMonth(config.month, todayYmd_());
-  config.month = month;
-  var me = currentMailbox_();
-  var entry = newRunLogEntry_(config, me);
-  var logRow = beginRunLog_(entry);
+  var config = null;
+  var month = monthOverride || '';
+  var me = '';
+  var entry = null;
+  var logRow = 0;
   try {
+    // Inside the try: a failure here is an `error` too, not an old `partial` left showing.
+    me = currentMailbox_();
+    config = getConfig();
+    month = monthOverride || resolveCollectMonth(config.month, todayYmd_());
+    config.month = month;
+    entry = newRunLogEntry_(config, me);
+    logRow = beginRunLog_(entry);
     var collected = collectClientMonth(config, {
       messageLimit: normalizeBatchSize(config.batch_size, 20)
     });
     entry.messages = collected.messages || 0;
     entry.coverage = collected.coverage || '';
-    var state = monthlyRunState(collected, readMonthlyProgress_(), month);
+    var previous = readMonthlyProgress_();
+    var state = monthlyRunState(collected, previous, month);
     if (state === 'stuck') {
       throw new Error('no progress: ' + collected.remaining + ' messages are still left for ' + month);
     }
-    if (state === 'partial') {
-      writeMonthlyProgress_({ month: month, remaining: collected.remaining });
-      scheduleContinueRun_();
+    if (state === 'ocr_limit') {
+      throw new Error(
+        'Drive OCR quota still reached after ' + OCR_WAIT_LIMIT + ' waits of ' + OCR_WAIT_MS / 60000 +
+          ' minutes; ' + collected.remaining + ' messages are left for ' + month + '. Run the month again later.'
+      );
+    }
+    if (state === 'partial' || state === 'ocr_wait') {
+      var ocrWait = state === 'ocr_wait';
+      var progress = { month: month, remaining: collected.remaining };
+      if (ocrWait) progress.ocrWaits = ocrWaitsBefore(previous, month) + 1;
+      writeMonthlyProgress_(progress);
+      scheduleContinueRun_(ocrWait ? OCR_WAIT_MS : CONTINUE_DELAY_MS);
       entry.finishedAt = new Date();
       entry.status = 'partial';
-      entry.coverage += '; left ' + collected.remaining + ' messages, next batch in 1 minute';
+      entry.rows = collected.rows || 0;
+      entry.files = collected.files || 0;
+      entry.coverage += ocrWait
+        ? '; Drive OCR quota reached, left ' + collected.remaining + ' messages, next batch in ' + OCR_WAIT_MS / 60000 + ' minutes'
+        : '; left ' + collected.remaining + ' messages, next batch in 1 minute';
       updateRunLog_(logRow, entry);
-      writeLastRun_({ status: 'partial', month: month, mailbox: me, remaining: collected.remaining });
-      return { month: month, partial: true, messages: entry.messages, remaining: collected.remaining };
+      var last = { status: 'partial', month: month, mailbox: me, remaining: collected.remaining };
+      if (ocrWait) last.note = 'Drive OCR quota reached, next batch in ' + OCR_WAIT_MS / 60000 + ' minutes';
+      writeLastRun_(last);
+      return { month: month, partial: true, messages: entry.messages, remaining: collected.remaining, ocrWait: ocrWait };
     }
     writeMonthlyProgress_(null);
     var states = markMailboxCollected_(month, me, collected.scanned || 0);
@@ -477,7 +527,8 @@ function runMonthlyJobLocked_(monthOverride) {
     });
     return result;
   } catch (error) {
-    failRunLog_(logRow, entry, error);
+    config = config || {};
+    failRunLog_(logRow, entry || newRunLogEntry_(config, me), error);
     try {
       // A failed chain starts over on the next run instead of looking stuck.
       writeMonthlyProgress_(null);
@@ -590,7 +641,11 @@ if (typeof module !== 'undefined') {
     splitStoredPlans: splitStoredPlans,
     remainingMessageCount: remainingMessageCount,
     monthlyRunState: monthlyRunState,
+    ocrWaitsBefore: ocrWaitsBefore,
+    OCR_WAIT_LIMIT: OCR_WAIT_LIMIT,
+    OCR_WAIT_MS: OCR_WAIT_MS,
     rowsOfMailbox: rowsOfMailbox,
+    runMonthlyJobLocked_: runMonthlyJobLocked_,
     buildOwnerErrorMail: buildOwnerErrorMail,
     ownerErrorRecipient: ownerErrorRecipient
   };

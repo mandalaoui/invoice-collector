@@ -60,7 +60,7 @@ test('a partial run schedules the next batch before any summary, PDF, or draft',
   const partial = body.indexOf("state === 'partial'");
   const publish = body.indexOf('publishMonth_(');
   assert.ok(partial > 0 && publish > partial);
-  assert.ok(body.slice(partial, publish).indexOf('scheduleContinueRun_()') > 0);
+  assert.ok(body.slice(partial, publish).indexOf('scheduleContinueRun_(') > 0);
   assert.ok(body.slice(partial, publish).indexOf('return ') > 0);
   assert.ok(source.indexOf('LockService.getScriptLock()') > 0);
   assert.match(source, /if \(processed > 0 && runShouldStop\(/);

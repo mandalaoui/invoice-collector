@@ -11,6 +11,8 @@
 var COLLECTED_STATE_PROPERTY = 'COLLECTED_MAILBOXES';
 var CONNECTED_STATE_PROPERTY = 'CONNECTED_MAILBOXES';
 var LAST_RUN_PROPERTY = 'LAST_RUN';
+/** A partial or busy run that has not moved for this long is stalled: its next batch did not run. */
+var STALL_AFTER_MS = 15 * 60 * 1000;
 var COLLECTED_KEEP_MONTHS = 6;
 
 function normalizeMailbox(email) {
@@ -168,6 +170,30 @@ function missingMailboxes(list, state, month) {
 }
 
 /**
+ * The last run as the status shows it. A `partial` or `busy` run whose next
+ * batch should have started long ago (no write for STALL_AFTER_MS) shows as
+ * `stalled`, with LAST_STATUS and IDLE_MINUTES: opening `?run=` again for the
+ * same month continues it.
+ * @param {Object|null} run LAST_RUN, with `at` as an ISO time
+ * @param {number} nowMs
+ * @return {Object|null}
+ */
+function lastRunView(run, nowMs) {
+  if (!run) return run;
+  var status = String(run.status || '');
+  if (status !== 'partial' && status !== 'busy') return run;
+  var at = Date.parse(run.at || '');
+  if (!isFinite(at) || !(nowMs - at >= STALL_AFTER_MS)) return run;
+  var view = {};
+  var keys = Object.keys(run);
+  for (var i = 0; i < keys.length; i++) view[keys[i]] = run[keys[i]];
+  view.status = 'stalled';
+  view.lastStatus = status;
+  view.idleMinutes = Math.floor((nowMs - at) / 60000);
+  return view;
+}
+
+/**
  * The result block the run page shows and the skill reads: KEY=value lines.
  * @param {Object} run {status, month, mailbox, documents, review, draftUrl, pdfUrl, missing, remaining, error, at}
  * @return {string[]}
@@ -181,6 +207,9 @@ function runResultLines(run) {
     ['DOCUMENTS', source.documents],
     ['REVIEW', source.review],
     ['REMAINING', source.remaining],
+    ['LAST_STATUS', source.lastStatus],
+    ['IDLE_MINUTES', source.idleMinutes],
+    ['NOTE', source.note],
     ['DRAFT_URL', source.draftUrl],
     ['PDF_URL', source.pdfUrl],
     ['MISSING', (source.missing || []).join(', ')],
@@ -428,7 +457,7 @@ function doGet(e) {
     info.month = request.month || resolveCollectMonth(config.month, todayYmd_());
     info.connected = listMonthlyTriggers().length > 0;
     info.extras = packMailboxes(email, config).slice(1);
-    info.lastRun = readLastRun_();
+    info.lastRun = lastRunView(readLastRun_(), Date.now());
   }
   return HtmlService.createHtmlOutput(runPageHtml(info)).setTitle('Invoice Collector');
 }
@@ -453,9 +482,16 @@ function checkSharedAccess_() {
 function runMyMonth(month) {
   var text = String(month || '').trim();
   if (!/^\d{4}-\d{2}$/.test(text)) throw new Error('month must be YYYY-MM, for example 2026-11');
-  var config = checkSharedAccess_();
-  gmailLabel_(config.processed_label || 'invoices/processed');
-  gmailLabel_(config.review_label || 'invoices/review');
+  try {
+    var config = checkSharedAccess_();
+    gmailLabel_(config.processed_label || 'invoices/processed');
+    gmailLabel_(config.review_label || 'invoices/review');
+  } catch (error) {
+    // Kept as the last run, so the status does not go on showing an older `partial`.
+    return runResultLines(
+      writeLastRun_({ status: 'error', month: text, mailbox: currentMailbox_(), error: String(error && error.message ? error.message : error) })
+    );
+  }
   try {
     var result = runMonthlyJob(text);
     if (result && result.busy) {
@@ -492,7 +528,7 @@ function setMyExtraMailboxes(value) {
 
 /** Run page: the last run, to check on a run that continues in batches. */
 function myLastRun() {
-  return runResultLines(readLastRun_());
+  return runResultLines(lastRunView(readLastRun_(), Date.now()));
 }
 
 /** Runs as the person who clicked. Checks access, makes the labels, turns on their monthly run. */
@@ -545,6 +581,8 @@ if (typeof module !== 'undefined') {
     markCollected: markCollected,
     missingMailboxes: missingMailboxes,
     runResultLines: runResultLines,
+    lastRunView: lastRunView,
+    STALL_AFTER_MS: STALL_AFTER_MS,
     webRequest: webRequest,
     parseExtraRequest: parseExtraRequest,
     withExtraMailboxes: withExtraMailboxes,
