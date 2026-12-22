@@ -14,7 +14,8 @@ function settings() {
 }
 
 function sample(name) {
-  return fs.readFileSync(path.join(__dirname, 'fixtures', 'reversed', name), 'utf8');
+  // A Windows checkout may turn the line ends into CRLF.
+  return fs.readFileSync(path.join(__dirname, 'fixtures', 'reversed', name), 'utf8').replace(/\r/g, '');
 }
 
 test('Drive text in visual order comes back word by word, digits included', () => {
