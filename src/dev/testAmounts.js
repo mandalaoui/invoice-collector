@@ -90,12 +90,16 @@ function testAmounts() {
         before,
         after
       );
-      if (row.status === 'OK' && now.total == null) {
-        // A checked invoice lost its total: show its money lines, to fix the rule.
-        var lines = String(read.text || '').split('\n');
-        for (var n = 0; n < lines.length; n++) {
-          if (/₪|\d[\d,]*\.\d\d|מע"מ|מ"עמ|סה"כ|כ"הס|\d{1,3},\d{3}/.test(lines[n])) {
+      if (amountsNumber_(row.total) > 0 && (now.total == null || now.total === '')) {
+        // An invoice lost its total: show its text, to fix the rule.
+        var text = String(read.text || '');
+        var lines = text.split('\n');
+        Logger.log('testAmounts   lost total: %s chars, %s lines, read from %s', text.length, lines.length, read.source || '?');
+        var shown = 0;
+        for (var n = 0; n < lines.length && shown < 25; n++) {
+          if (/\d/.test(lines[n]) || shown < 3) {
             Logger.log('testAmounts   line %s | %s', n, lines[n].slice(0, 160));
+            shown++;
           }
         }
       }
