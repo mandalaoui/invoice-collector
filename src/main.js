@@ -132,16 +132,19 @@ function storeClientPlan_(plan, month, settings, existing, folder, config, mailb
   var i;
   for (i = 0; i < rows.length; i++) {
     var fields = rows[i];
-    // A file split into several invoices has a title on each, so only a
-    // single document can turn out to be no invoice at all.
-    var notice =
-      rows.length === 1 ? noticeWithoutInvoice(read.text) || notInvoiceNotice(read.text, fields, settings, plan.source) : null;
-    // Duplicates count within this person's rows: their pack is theirs alone.
-    applyClassification(fields, classifyInvoice(fields, settings, rowsOfMailbox(existing, mailbox)), notice);
     fields.extract_version = EXTRACT_VERSION;
     if (!fields.source) fields.source = sourceKey;
     fields.file_link = file.getUrl();
     fields.mailbox = mailbox || '';
+    // A file split into several invoices has a title on each, so only a
+    // single document can turn out to be no invoice at all.
+    var notice =
+      rows.length === 1 ? noticeWithoutInvoice(read.text) || notInvoiceNotice(read.text, fields, settings, plan.source) : null;
+    // Duplicates count across every mailbox: an invoice that reached office@,
+    // Elad and Bar goes to the accountant once, in the pack that has it first.
+    // Earlier rows of this file are compared too (a split file is told apart
+    // by its pages).
+    applyClassification(fields, classifyInvoice(fields, settings, existing.concat(rows.slice(0, i))), notice);
   }
   appendInvoiceRows(rows);
   return { folder: target, rows: rows, row: rows[0] };

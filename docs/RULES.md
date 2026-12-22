@@ -54,8 +54,11 @@ Check longest match first.
 - A document word at the end of the vendor line is dropped: `Acme LLC Invoice` → `Acme LLC`.
 
 ## Duplicates
+- Rows of every mailbox are compared, in sheet order: the first row is the original, a later one is DUPLICATE and its note names the first mailbox (`duplicate: same file, first in elad@…`). So an invoice that reached several people goes to the accountant once.
+- Same saved file → DUPLICATE. Drive keeps one file for the same name and bytes; a file split into documents is compared page range by page range.
 - Same vendor id and document number → DUPLICATE.
-- No vendor id (foreign vendors): same vendor name, document type, number and total → DUPLICATE. An invoice and its receipt stay two rows.
+- No vendor id (foreign vendors): same document type, number and total → DUPLICATE. The vendor name is not compared, because without a printed name it is the sender's display name, which differs between mailboxes. An invoice and its receipt have their own numbers and stay two rows.
+- A DUPLICATE or NOT_INVOICE row is never the original, so when the first mailbox runs again its row stays the original.
 
 ## Links in the email
 - A message with an invoice attachment (PDF, JPG, PNG) is not followed through its links: they are copies.

@@ -319,7 +319,10 @@ function planInvoiceRows(existing, incoming, version) {
     var sourceId = invoiceSourceId(rows[i] && rows[i].source);
     if (sourceId) seenSource[sourceId] = true;
     var docKey = invoiceDocKey(rows[i]);
-    if (docKey) seenDoc[docKey] = true;
+    // A DUPLICATE or NOT_INVOICE row is not an original: when the first
+    // mailbox runs again, its row must not turn into a duplicate as well.
+    var status = String((rows[i] && rows[i].status) || '').trim().toUpperCase();
+    if (docKey && status !== 'DUPLICATE' && status !== 'NOT_INVOICE') seenDoc[docKey] = true;
   }
   var writes = [];
   for (i = 0; i < batch.length; i++) {

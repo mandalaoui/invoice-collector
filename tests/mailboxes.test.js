@@ -175,5 +175,6 @@ test('every run collects and publishes for the runner; nothing waits on an owner
   const page = fs.readFileSync(path.join(__dirname, '..', 'src', 'mailboxes.js'), 'utf8');
   assert.equal(/sendEmail|createDraft/.test(page), false);
   const store = source.slice(source.indexOf('function storeClientPlan_'), source.indexOf('function collectClientMonth'));
-  assert.match(store, /classifyInvoice\(fields, settings, rowsOfMailbox\(existing, mailbox\)\)/);
+  // Duplicates are judged across every mailbox (TASKS.md 9.4), so one invoice reaches the accountant once.
+  assert.match(store, /classifyInvoice\(fields, settings, existing\.concat\(rows\.slice\(0, i\)\)\)/);
 });

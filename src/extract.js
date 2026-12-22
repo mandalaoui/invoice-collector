@@ -1409,7 +1409,7 @@ function moneyClose_(left, right, tolerance) {
 /**
  * @param {Object} fields extractInvoice() result
  * @param {Object} config
- * @param {Array<Object>=} existing rows already stored; same vendor_id + doc_number is a duplicate
+ * @param {Array<Object>=} existing rows already stored, every mailbox; see duplicateOf_
  * @return {{status: string, reasons: string[]}}
  */
 /**
@@ -1493,8 +1493,9 @@ function classifyInvoice(fields, config, existing) {
   if (doc.doc_type === 'not_invoice') {
     return { status: 'NOT_INVOICE', reasons: ['not an invoice'] };
   }
-  if (duplicateInvoice_(doc, existing)) {
-    return { status: 'DUPLICATE', reasons: ['same vendor id and document number'] };
+  var repeated = duplicateOf_(doc, existing);
+  if (repeated) {
+    return { status: 'DUPLICATE', reasons: [duplicateReason_(repeated, doc)] };
   }
   if (!doc.doc_type) reasons.push('document type was not found');
   var before = doc.amount_before_vat;
@@ -1533,31 +1534,65 @@ function classifyInvoice(fields, config, existing) {
   return { status: 'OK', reasons: [] };
 }
 
-function duplicateKeyPart_(value) {
-  return compactCompany_(value == null ? '' : String(value)).replace(/[.,]/g, '');
+/** A DUPLICATE or NOT_INVOICE row is never the original of another row. */
+function canBeOriginal_(row) {
+  var status = String((row && row.status) || '').trim().toUpperCase();
+  return status !== 'DUPLICATE' && status !== 'NOT_INVOICE';
+}
+
+function driveFileKey_(link) {
+  var text = String(link || '').trim();
+  var id = /\/d\/([^/?#]+)/.exec(text) || /[?&]id=([^&#]+)/.exec(text);
+  return id ? id[1] : text;
+}
+
+/** The page range of a file split into documents: "#p1-2", or "" for the whole file. */
+function sourcePages_(source) {
+  var found = /#p[\d-]+$/.exec(String(source || ''));
+  return found ? found[0] : '';
 }
 
 /**
- * Same vendor id and number. Without a vendor id (foreign vendors), the same
- * vendor name, type, number and total, so an invoice and its receipt stay apart.
+ * The stored row this document repeats, across every mailbox:
+ * the same saved file (Drive keeps one file for the same name and bytes),
+ * the same vendor id and number, or, without a vendor id, the same number,
+ * type and total. The vendor name is not compared: without a printed name
+ * it is the sender's display name, which differs between mailboxes.
+ * An invoice and its receipt keep their own numbers and stay apart.
+ * @return {{row: Object, reason: string}|null}
  */
-function duplicateInvoice_(fields, existing) {
-  if (!fields || !fields.doc_number) return false;
+function duplicateOf_(fields, existing) {
+  if (!fields) return null;
   var rows = existing || [];
+  var file = fields.file_link ? driveFileKey_(fields.file_link) : '';
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i];
-    if (!row || String(row.doc_number || '') !== String(fields.doc_number)) continue;
+    if (!row || !canBeOriginal_(row)) continue;
+    if (fields.source && row.source === fields.source) continue;
+    if (file && row.file_link && driveFileKey_(row.file_link) === file && sourcePages_(row.source) === sourcePages_(fields.source)) {
+      return { row: row, reason: 'same file' };
+    }
+    if (!fields.doc_number || String(row.doc_number || '') !== String(fields.doc_number)) continue;
     if (fields.vendor_id) {
-      if (String(row.vendor_id || '') === String(fields.vendor_id)) return true;
+      if (String(row.vendor_id || '') === String(fields.vendor_id)) {
+        return { row: row, reason: 'same vendor id and document number' };
+      }
       continue;
     }
-    if (row.vendor_id || !fields.vendor_name || fields.total == null || fields.total === '') continue;
-    if (duplicateKeyPart_(row.vendor_name) !== duplicateKeyPart_(fields.vendor_name)) continue;
+    if (row.vendor_id || fields.total == null || fields.total === '') continue;
     if (String(row.doc_type || '') !== String(fields.doc_type || '')) continue;
     if (Number(row.total) !== Number(fields.total)) continue;
-    return true;
+    return { row: row, reason: 'same document number, type and total' };
   }
-  return false;
+  return null;
+}
+
+/** Names the mailbox that has the original, when it is another one. */
+function duplicateReason_(found, fields) {
+  var first = String((found.row && found.row.mailbox) || '').trim();
+  var own = String((fields && fields.mailbox) || '').trim();
+  if (first && first.toLowerCase() !== own.toLowerCase()) return found.reason + ', first in ' + first;
+  return found.reason;
 }
 
 if (typeof module !== 'undefined') {

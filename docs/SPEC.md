@@ -60,7 +60,7 @@ Whoever runs (menu, own monthly trigger, or the web app run page, which runs as 
 ## Validation rules
 - total ≈ before + vat (±1 ₪).
 - vat ≈ 18% of before (flag otherwise; may be exempt vendor).
-- Duplicate = same vendor_id + doc_number. Without vendor_id: same vendor name, type, number and total (see `RULES.md`).
+- Duplicate, across every mailbox: the same saved file, the same vendor_id + doc_number, or without vendor_id the same type, number and total. The first row is the original (see `RULES.md`).
 - Receipt without tax invoice → flag "not valid for VAT deduction alone".
 - Above allocation threshold without allocation_number → flag.
 
