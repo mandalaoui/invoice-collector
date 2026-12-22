@@ -89,3 +89,37 @@ test('English words and addresses in a reversed document are not touched', () =>
   assert.equal(lines[3], 'billing@carpentry.example Invoice');
   assert.equal(lines[0], 'נגריית דמה בע"מ');
 });
+
+test('a PDF whose lines are mirrored, numbers kept, reads back in order with its amounts', () => {
+  // The PDF's own text: words in reverse order, letters reversed, but
+  // 4,200.00 and 05/11/2026 as written. Drive's conversion reverses the digits
+  // too; this text must not get its digits turned around.
+  const text = extract.logicalHebrewText(sample('pdf-mirrored-invoice-he.txt'));
+  assert.ok(text.includes('תאריך: 05/11/2026 לכבוד: סטודיו דמה בע"מ'));
+  assert.ok(text.includes('חשבונית מס 70001 מקור'));
+  assert.ok(text.includes('4,956.00 ₪ מע"מ 18% 756.00 ₪'));
+  assert.equal(text.includes('00.002,4'), false);
+  const fields = extract.extractInvoice(text, settings(), {});
+  assert.equal(fields.amount_before_vat, 4200);
+  assert.equal(fields.vat_amount, 756);
+  assert.equal(fields.total, 4956);
+  assert.equal(fields.vendor_id, '990100075');
+});
+
+test('three amounts that add up at the rate fill in for labels in other columns, never over a good total', () => {
+  const columns = [
+    'חשבונית מס 70002',
+    '1,500.00 ₪ סה"כ חייב מע"מ',
+    '1,770.00 ₪ מע"מ 18% 270.00 ₪',
+    'סה"כ לתשלום'
+  ].join('\n');
+  const fields = extract.extractInvoice(columns, settings(), {});
+  assert.deepEqual([fields.amount_before_vat, fields.vat_amount, fields.total], [1500, 270, 1770]);
+  // A total found by its label stays, even when line items happen to add up.
+  const items = [
+    'חשבונית מס 70003',
+    'פריט א 100.00 מע"מ 18.00 סה"כ 118.00',
+    'סה"כ לתשלום 2,950.00'
+  ].join('\n');
+  assert.equal(extract.extractInvoice(items, settings(), {}).total, 2950);
+});

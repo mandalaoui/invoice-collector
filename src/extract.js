@@ -1,5 +1,5 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '10';
+var EXTRACT_VERSION = '11';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -54,7 +54,7 @@ function lineOrderVotes_(line) {
  * edges stays where Drive put it (םכרפסמ: -> מספרכם:). English words and
  * addresses are left alone.
  */
-function flipReversedToken_(token) {
+function flipReversedToken_(token, keepDigits) {
   if (!/[\u05d0-\u05ea\d]/.test(token) || /[A-Za-z@]/.test(token)) return token;
   var lead = /^[^\u05d0-\u05ea\d]*/.exec(token)[0];
   var rest = token.slice(lead.length);
@@ -64,12 +64,37 @@ function flipReversedToken_(token) {
   var out = '';
   for (var i = 0; i < parts.length; i++) {
     if (i > 0 && /\d/.test(parts[i]) !== /\d/.test(parts[i - 1])) out += ' ';
-    out += parts[i].split('').reverse().join('');
+    out += keepDigits && /\d/.test(parts[i]) ? parts[i] : parts[i].split('').reverse().join('');
   }
   return lead + out + trail;
 }
 
-function flipReversedLine_(line) {
+var MIRRORED_PAIRS_ = { '(': ')', ')': '(', '[': ']', ']': '[', '{': '}', '}': '{', '<': '>', '>': '<' };
+
+/**
+ * One word of a mirrored line, read back: the letters and the marks around
+ * them turn around, while numbers and Latin words keep their direction.
+ */
+function unmirrorToken_(token) {
+  if (!/[\u05d0-\u05ea]/.test(token)) return token;
+  var parts = token.match(/[A-Za-z0-9@][A-Za-z0-9@.,\/:%-]*[A-Za-z0-9@%]|[A-Za-z0-9@]|[^A-Za-z0-9@]/g) || [];
+  var out = [];
+  for (var i = parts.length - 1; i >= 0; i--) out.push(parts[i].length > 1 ? parts[i] : MIRRORED_PAIRS_[parts[i]] || parts[i]);
+  return out.join('');
+}
+
+/**
+ * A reversed line back to reading order. Drive's conversion reverses each
+ * word, digits too, and keeps the word order. A PDF's own text is often the
+ * whole line mirrored: the words come in reverse order and numbers and Latin
+ * words keep their direction (keepDigits).
+ */
+function flipReversedLine_(line, keepDigits) {
+  if (keepDigits) {
+    var lead = /^\s*/.exec(line)[0];
+    var words = line.slice(lead.length).split(/\s+/).filter(Boolean);
+    return lead + words.reverse().map(unmirrorToken_).join(' ');
+  }
   return line
     .split(/(\s+)/)
     .map(function (part) {
@@ -78,9 +103,40 @@ function flipReversedLine_(line) {
     .join('');
 }
 
+/** 05/11/2026 or 6,325.00: a number that reads as a date or an amount. */
+function wellFormedNumber_(text) {
+  return (
+    /^(0?[1-9]|[12]\d|3[01])[\/.](0?[1-9]|1[0-2])[\/.](19|20)\d\d$/.test(text) ||
+    /^\d{1,3}(,\d{3})+(\.\d\d)?$/.test(text) ||
+    /^\d+\.\d\d$/.test(text)
+  );
+}
+
+/**
+ * Whether the digits of numbers are reversed too. Drive's conversion
+ * reverses them (00.081 for 180.00), but a PDF's own text often reverses
+ * only the letters and keeps 6,325.00 and 05/11/2026 as they are. Decided
+ * by which way the dates and amounts read; with no clue, digits are flipped.
+ * @param {string[]} lines
+ * @return {boolean}
+ */
+function digitsReversed_(lines) {
+  var forward = 0;
+  var backward = 0;
+  for (var i = 0; i < lines.length; i++) {
+    var numbers = lines[i].match(/\d[\d.,\/-]*\d/g) || [];
+    for (var n = 0; n < numbers.length; n++) {
+      if (wellFormedNumber_(numbers[n])) forward++;
+      if (wellFormedNumber_(numbers[n].split('').reverse().join(''))) backward++;
+    }
+  }
+  return backward >= forward;
+}
+
 /**
  * Text from Drive in visual order (תינובשח סמ רפסמ for חשבונית מס מספר,
- * digits flipped too) back to logical order, word by word; word order is
+ * digits flipped too, or kept when the text's dates and amounts already
+ * read right) back to logical order, word by word; word order is
  * kept. In a document that reads reversed, a line is flipped unless it has
  * more logical words; elsewhere only a line with clearly reversed words is. Shifted Hebrew is moved back first.
  * Logical text comes back unchanged, so running it twice does nothing.
@@ -101,13 +157,19 @@ function logicalHebrewText(text) {
     doc.reversed += votes[i].reversed;
   }
   var docReversed = doc.reversed >= 3 && doc.reversed > 2 * doc.logical;
+  var flipped = [];
   for (i = 0; i < lines.length; i++) {
     // One stray clue (בעמ with its quote lost) must not flip a normal line.
     var flip = docReversed
       ? votes[i].reversed >= votes[i].logical
       : votes[i].reversed >= 2 && votes[i].reversed > 2 * votes[i].logical;
-    if (flip) lines[i] = flipReversedLine_(lines[i]);
+    if (flip) flipped.push(i);
   }
+  if (!flipped.length) return lines.join('\n');
+  var keepDigits = !digitsReversed_(flipped.map(function (k) {
+    return lines[k];
+  }));
+  for (i = 0; i < flipped.length; i++) lines[flipped[i]] = flipReversedLine_(lines[flipped[i]], keepDigits);
   return lines.join('\n');
 }
 
@@ -1146,6 +1208,51 @@ function fitMoneyToTotal_(before, vat, total, rate, tolerance) {
   return out;
 }
 
+/** Amounts written as money (6,325.00 or 1138.50), not plain numbers. */
+var MONEY_IN_TEXT_ = /\d{1,3}(?:,\d{3})+\.\d\d(?!\d)|\d+\.\d\d(?!\d)/g;
+
+/**
+ * Before VAT, VAT and total that add up at the VAT rate, anywhere in the
+ * text: for an invoice whose labels and amounts sit in other columns or
+ * lines. The largest total wins. Only money-shaped amounts count, so ids
+ * and codes cannot make a match.
+ * @return {{before: Object, vat: Object, total: Object}|null}
+ */
+function moneyTripleInText_(lines, rate, tolerance) {
+  var ratio = Number(rate);
+  if (!isFinite(ratio) || ratio <= 0) ratio = 0.18;
+  var tol = Number(tolerance);
+  if (!isFinite(tol)) tol = 1;
+  var found = [];
+  for (var i = 0; i < lines.length && found.length < 80; i++) {
+    var line = String(lines[i]);
+    MONEY_IN_TEXT_.lastIndex = 0;
+    var match;
+    while ((match = MONEY_IN_TEXT_.exec(line))) {
+      if (match.index > 0 && /\d/.test(line.charAt(match.index - 1))) continue;
+      var value = Number(match[0].replace(/,/g, ''));
+      if (value > 0) found.push({ value: value, line: line });
+    }
+  }
+  var best = null;
+  for (var a = 0; a < found.length; a++) {
+    for (var v = 0; v < found.length; v++) {
+      if (found[v].value >= found[a].value) continue;
+      if (Math.abs(found[a].value * ratio - found[v].value) > tol) continue;
+      for (var t = 0; t < found.length; t++) {
+        if (Math.abs(found[a].value + found[v].value - found[t].value) > tol) continue;
+        if (best && best.total.value >= found[t].value) continue;
+        best = {
+          before: { value: found[a].value, keyword: 'sum', line: found[a].line },
+          vat: { value: found[v].value, keyword: 'sum', line: found[v].line },
+          total: { value: found[t].value, keyword: 'sum', line: found[t].line }
+        };
+      }
+    }
+  }
+  return best;
+}
+
 function vatCheckPasses_(before, vat, total, rate, tolerance) {
   if (vat == null || total == null) return false;
   var tol = Number(tolerance);
@@ -1196,6 +1303,23 @@ function explainInvoice(text, config, context) {
   var fitted = fitMoneyToTotal_(before, vat, total, settings.vat_rate, settings.amount_tolerance);
   before = fitted.before;
   vat = fitted.vat;
+  if (!vatCheckPasses_(before.value, vat.value, total.value, settings.vat_rate, settings.amount_tolerance)) {
+    // Labels and amounts in other columns: take three amounts that add up at
+    // the rate, when the total found is missing or is one of them.
+    var triple = moneyTripleInText_(lines, settings.vat_rate, settings.amount_tolerance);
+    var tol = Number(settings.amount_tolerance);
+    if (!isFinite(tol)) tol = 1;
+    if (
+      triple &&
+      (total.value == null ||
+        Math.abs(total.value - triple.total.value) <= tol ||
+        Math.abs(total.value - triple.before.value) <= tol)
+    ) {
+      before = triple.before;
+      vat = triple.vat;
+      total = triple.total;
+    }
+  }
   var docType = findDocTypeHit_(text, settings);
   var docNumber = findDocNumberHit_(lines, settings, docType.value);
   var docDate = findDateHit_(lines, settings);
