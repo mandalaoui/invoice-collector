@@ -1071,7 +1071,7 @@ function readPdfObject_(text, offset, lengthOf) {
   var endEarly = preview.indexOf('endobj');
   if (streamAt >= 0 && (endEarly === -1 || streamAt < endEarly)) {
     var dict = preview.slice(0, streamAt);
-    var directLength = dict.match(/\/Length\s+(\d+)(?!\s+\d+\s+R)/);
+    var directLength = dict.match(/\/Length\s+(\d+)(?!\d)(?!\s+\d+\s+R)/);
     var indirectLength = dict.match(/\/Length\s+(\d+)\s+\d+\s+R/);
     var length = directLength ? Number(directLength[1]) : null;
     if (length == null && indirectLength && lengthOf) length = lengthOf(Number(indirectLength[1]));
@@ -1080,7 +1080,12 @@ function readPdfObject_(text, offset, lengthOf) {
     if (text.charCodeAt(dataAt) === 13) dataAt++;
     if (text.charCodeAt(dataAt) === 10) dataAt++;
     var after = dataAt + length;
-    if (!/^\s*endstream/.test(text.slice(after, after + 30))) throw new Error('pdf stream did not end');
+    var tail = text.slice(after, after + 30);
+    if (/^\s*endobj/.test(tail)) {
+      // Some writers leave out `endstream`; viewers accept it, so the copy gets it back.
+      return { num: Number(head[1]), body: text.slice(bodyAt, after) + '\nendstream' };
+    }
+    if (!/^\s*endstream/.test(tail)) throw new Error('pdf stream did not end');
     var endObj = text.indexOf('endobj', after);
     if (endObj < 0) throw new Error('pdf object did not end');
     return { num: Number(head[1]), body: text.slice(bodyAt, endObj).replace(/\s*$/, '') };
@@ -1092,7 +1097,7 @@ function readPdfObject_(text, offset, lengthOf) {
 
 function streamBytesFromBody_(body) {
   var dict = dictHead_(body);
-  var lengthMatch = dict.match(/\/Length\s+(\d+)(?!\s+\d+\s+R)/);
+  var lengthMatch = dict.match(/\/Length\s+(\d+)(?!\d)(?!\s+\d+\s+R)/);
   if (!lengthMatch) throw new Error('pdf stream length is not a direct number');
   var length = Number(lengthMatch[1]);
   var at = body.indexOf('stream');
