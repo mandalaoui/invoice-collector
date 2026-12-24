@@ -72,7 +72,8 @@ function reviewPageItems(rows, me) {
       link: view.link,
       fileId: driveIdFromLink(view.link) || '',
       // The mail itself, in the runner's own Gmail: what came when no file was saved.
-      mailLink: mine && message && owner ? 'https://mail.google.com/mail/u/' + encodeURIComponent(owner) + '/#all/' + encodeURIComponent(message) : '',
+      // authuser picks the account; /mail/u/<address>/ answers 404 when the @ is encoded.
+      mailLink: mine && message && owner ? 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(owner) + '#all/' + encodeURIComponent(message) : '',
       decision: reviewDecisionOf_(status),
       mailbox: box,
       editable: mine

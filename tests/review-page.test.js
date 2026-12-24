@@ -38,7 +38,7 @@ test('the page lists files waiting for review and files a person already decided
     { vendor: 'נגריית דמה', date: '08/11/2026', fileId: 'f1', reason: 'קריאה לא ודאית' }
   );
   assert.equal(items[3].fileId, '', 'no file, no preview');
-  assert.equal(items[3].mailLink, 'https://mail.google.com/mail/u/elad%40example.co.il/#all/m6', 'the mail itself instead');
+  assert.equal(items[3].mailLink, 'https://mail.google.com/mail/?authuser=elad%40example.co.il#all/m6', 'the mail itself instead');
   assert.equal(items[2].mailLink, '', "another person's mail does not open from here");
   assert.equal(review.reviewAllDecided(items), false);
   assert.equal(review.reviewAllDecided(items.filter((i) => i.source === 'm2#0' || i.source === 'm5#0')), true, 'another mailbox does not wait on the runner');
@@ -117,6 +117,6 @@ test('a file behind a link that was not saved reads in Hebrew, and its card open
   const row = { source: 'abc123#link-1', mailbox: ME, status: 'REVIEW', vendor_name: 'Microsoft', notes: 'review: invoice behind link: https://example.com/bill (fetch failed: 404)' };
   assert.equal(report.reviewItemView(row).reason, 'החשבונית מאחורי קישור שלא נשמר: https://example.com/bill (ההורדה נכשלה: 404)');
   const [item] = review.reviewPageItems([row], ME);
-  assert.equal(item.mailLink, 'https://mail.google.com/mail/u/elad%40example.co.il/#all/abc123');
+  assert.equal(item.mailLink, 'https://mail.google.com/mail/?authuser=elad%40example.co.il#all/abc123');
   assert.ok(review.reviewPageHtml({ email: ME, month: '2026-11', items: [item] }).includes('פתיחת המייל ב-Gmail'));
 });
