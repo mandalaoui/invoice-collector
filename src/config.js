@@ -29,7 +29,10 @@ var INVOICE_HEADERS = [
   'status',
   'notes',
   'extract_version',
-  'mailbox'
+  'mailbox',
+  // What the system set, "<CLASSIFY_VERSION>:<status>". A status that differs
+  // from it was changed by a person and is kept when the rows are sorted again.
+  'auto_status'
 ];
 
 var RUN_LOG_HEADERS = [

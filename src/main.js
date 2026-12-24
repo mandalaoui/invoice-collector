@@ -165,6 +165,7 @@ function storeClientPlan_(plan, month, settings, existing, folder, config, mailb
     // Earlier rows of this file are compared too (a split file is told apart
     // by its pages).
     applyClassification(fields, classifyInvoice(fields, settings, existing.concat(rows.slice(0, i))), notice);
+    fields.auto_status = autoStatusValue(fields.status);
   }
   appendInvoiceRows(rows);
   return { folder: target, rows: rows, row: rows[0] };
@@ -1020,6 +1021,8 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
 
 function publishMonth_(config, month, collected, mailboxes) {
   var me = mailboxes && mailboxes.length ? mailboxes[0] : '';
+  noteRunStep_('pack: sort again');
+  reclassifyPack_(config, month, mailboxes || []);
   var invoices = rowsForPack(rowsForMonth(readInvoiceRows(), month), mailboxes || []);
   if (!invoices.length) throw noInvoicesError_(month, collected);
   var answers = rowsForMonth(readAnswerKeyRows(), month);
@@ -1062,6 +1065,41 @@ function publishMonth_(config, month, collected, mailboxes) {
     folderUrl: folder.getUrl(),
     sheetUrl: sheetUrl
   };
+}
+
+/**
+ * Sorts the pack's rows again when the status rules changed (CLASSIFY_VERSION),
+ * from the OCR cache: no Gmail, no new OCR. A status a person changed stays.
+ * @return {{changed: number, manual: number, skipped: number}}
+ */
+function reclassifyPack_(config, month, mailboxes) {
+  var all = readInvoiceRows();
+  var inPack = {};
+  var pack = rowsForPack(rowsForMonth(all, month), mailboxes || []);
+  for (var i = 0; i < pack.length; i++) inPack[String(pack[i].source || '')] = true;
+  var result = reclassifyRows(
+    all,
+    clientExtractConfig_(config, month),
+    function (row) {
+      var cached = readOcrCache_(driveIdFromLink(row.file_link));
+      return cached && cached.text ? inLogicalOrder_(cached.text) : null;
+    },
+    function (row) {
+      return !!inPack[String(row.source || '')];
+    }
+  );
+  var changed = result.changes.filter(function (c) {
+    return c.status !== c.before;
+  }).length;
+  var manual = result.changes.filter(function (c) {
+    return c.manual;
+  }).length;
+  if (result.changes.length) writeInvoiceClassification(result.changes);
+  Logger.log(
+    'Sorted again under rules version %s: %s rows, %s changed status, %s kept a status set by hand, %s had no cached text',
+    CLASSIFY_VERSION, result.changes.length, changed, manual, result.skipped
+  );
+  return { changed: changed, manual: manual, skipped: result.skipped };
 }
 
 function buildOwnerErrorMail(error, month, described) {

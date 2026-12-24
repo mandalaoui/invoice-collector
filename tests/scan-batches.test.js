@@ -156,7 +156,7 @@ function withFakeServices(count, run, shape) {
     'setDriveRetryWaits_', 'isDriveRateLimit_', 'hasProcessedLabel_', 'labelClientThreads', 'appendInvoiceRows',
     'deleteInvoiceSources_', 'savePlannedCopies', 'DriveApp', 'readDriveFileText', 'invoiceRowsFromText',
     'emailFromHeader', 'applyClassification', 'classifyInvoice', 'ensureMonthFolder', 'rememberInvoicesFolderId',
-    'buildInvoiceFileName', 'todayYmd_', 'Logger', 'isBodyPdfSource_', 'isBodyPdfConversionError'
+    'buildInvoiceFileName', 'todayYmd_', 'Logger', 'isBodyPdfSource_', 'isBodyPdfConversionError', 'autoStatusValue'
   ];
   const saved = {};
   for (const name of names) saved[name] = global[name];
@@ -242,7 +242,8 @@ function withFakeServices(count, run, shape) {
     todayYmd_: () => '2026-12-24',
     Logger: { log() {} },
     isBodyPdfSource_: drive.isBodyPdfSource_,
-    isBodyPdfConversionError: drive.isBodyPdfConversionError
+    isBodyPdfConversionError: drive.isBodyPdfConversionError,
+    autoStatusValue: (status) => '1:' + status
   });
   Date.now = () => clock;
   try {

@@ -48,7 +48,7 @@ test('a pack holds only its mailboxes; rows saved before mailboxes count for who
   ];
   assert.deepEqual(mailboxes.rowsForPack(rows, ['elad@x.example']).map((r) => r.source), ['a#0', 'c#0']);
   assert.deepEqual(main.rowsOfMailbox(rows, 'Elad@x.example').map((r) => r.source), ['a#0', 'c#0']);
-  assert.equal(config.INVOICE_HEADERS[config.INVOICE_HEADERS.length - 1], 'mailbox');
+  assert.deepEqual(config.INVOICE_HEADERS.slice(-2), ['mailbox', 'auto_status']);
   assert.equal(config.RUN_LOG_HEADERS[config.RUN_LOG_HEADERS.length - 1], 'mailbox');
 });
 

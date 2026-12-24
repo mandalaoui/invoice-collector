@@ -1,5 +1,12 @@
-/** Bump when extraction or coverage rules change so stored rows are rewritten. */
+/**
+ * Bump when reading or extraction changes (fields, split documents, what a
+ * message yields): every message of the month is read again from Gmail.
+ * When only the status rules change (classifyInvoice, noticeWithoutInvoice,
+ * notInvoiceNotice), bump CLASSIFY_VERSION instead: the next pack sorts the
+ * stored rows again from the OCR cache, in one short run.
+ */
 var EXTRACT_VERSION = '12';
+var CLASSIFY_VERSION = '1';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -1530,6 +1537,113 @@ function applyClassification(fields, decision, notice) {
   return row;
 }
 
+/** Notes lines written by applyClassification; a new sort replaces them. */
+var CLASSIFY_NOTE_ = /^(review|needs_manual|duplicate|ok|not an invoice):/i;
+
+function withoutClassifyNotes_(notes) {
+  return String(notes == null ? '' : notes)
+    .split('\n')
+    .filter(function (line) {
+      return line.trim() && !CLASSIFY_NOTE_.test(line.trim());
+    })
+    .join('\n');
+}
+
+/** "1:REVIEW" -> {version: '1', status: 'REVIEW'}. */
+function autoStatusParts_(value) {
+  var text = String(value == null ? '' : value).trim();
+  var at = text.indexOf(':');
+  if (at < 0) return { version: '', status: '' };
+  return { version: text.slice(0, at), status: text.slice(at + 1).trim().toUpperCase() };
+}
+
+/** What the system decided, for the auto_status column: "<CLASSIFY_VERSION>:<status>". */
+function autoStatusValue(status, version) {
+  var v = version == null ? (typeof CLASSIFY_VERSION === 'undefined' ? '' : CLASSIFY_VERSION) : version;
+  return String(v) + ':' + String(status || '').trim().toUpperCase();
+}
+
+/** The plan source of a stored row: email_body, link or attachment. */
+function rowSourceKind_(source) {
+  var text = String(source || '').split(/\s+/)[0];
+  if (/#email_body$/.test(text)) return 'email_body';
+  if (/#link(#|$)/.test(text)) return 'link';
+  return 'attachment';
+}
+
+/**
+ * Sorts stored rows again under the current status rules, without reading
+ * Gmail: the text of each file comes from `textOf` (the OCR cache). Only rows
+ * `wanted` accepts and whose auto_status is from another CLASSIFY_VERSION.
+ * A row with no text is left as it is. A status a person changed (it differs
+ * from the one auto_status says the system set) is kept: only auto_status is
+ * brought up to date. Duplicates are checked against the rows above, in sheet
+ * order, as they were when the rows were first written. Pure.
+ * @param {Array<Object>} rows every stored row, sheet order
+ * @param {Object} settings extraction config
+ * @param {function(Object): (string|null)} textOf
+ * @param {function(Object): boolean=} wanted
+ * @param {string=} version CLASSIFY_VERSION by default
+ * @return {{rows: Array<Object>, changes: Array<{source: string, before: string, status: string, notes: string, auto_status: string, manual: boolean}>, skipped: number}}
+ */
+function reclassifyRows(rows, settings, textOf, wanted, version) {
+  var v = version == null ? CLASSIFY_VERSION : String(version);
+  var list = (rows || []).map(function (row) {
+    var copy = {};
+    var keys = Object.keys(row || {});
+    for (var k = 0; k < keys.length; k++) copy[keys[k]] = row[keys[k]];
+    return copy;
+  });
+  var perFile = {};
+  var i;
+  for (i = 0; i < list.length; i++) {
+    var key = list[i].file_link ? driveFileKey_(list[i].file_link) : '';
+    if (key) perFile[key] = (perFile[key] || 0) + 1;
+  }
+  var changes = [];
+  var skipped = 0;
+  for (i = 0; i < list.length; i++) {
+    var row = list[i];
+    if (wanted && !wanted(row)) continue;
+    var auto = autoStatusParts_(row.auto_status);
+    if (auto.version === v) continue;
+    var text = row.file_link ? textOf(row) : null;
+    if (text == null || text === '') {
+      skipped++;
+      continue;
+    }
+    var fields = {};
+    var names = Object.keys(row);
+    for (var n = 0; n < names.length; n++) fields[names[n]] = row[names[n]];
+    fields.status = '';
+    fields.notes = withoutClassifyNotes_(row.notes);
+    var single = perFile[driveFileKey_(row.file_link)] === 1;
+    var notice = single
+      ? noticeWithoutInvoice(text) || notInvoiceNotice(text, fields, settings, rowSourceKind_(row.source))
+      : null;
+    applyClassification(fields, classifyInvoice(fields, settings, list.slice(0, i)), notice);
+    var current = String(row.status || '').trim().toUpperCase();
+    var manual = !!auto.status && auto.status !== current;
+    var next = {
+      status: manual ? row.status : fields.status,
+      notes: manual ? row.notes : fields.notes,
+      auto_status: autoStatusValue(fields.status, v)
+    };
+    changes.push({
+      source: String(row.source || ''),
+      before: current,
+      status: next.status,
+      notes: next.notes,
+      auto_status: next.auto_status,
+      manual: manual
+    });
+    row.status = next.status;
+    row.notes = next.notes;
+    row.auto_status = next.auto_status;
+  }
+  return { rows: list, changes: changes, skipped: skipped };
+}
+
 function moneyClose_(left, right, tolerance) {
   var tol = Number(tolerance);
   if (!isFinite(tol)) tol = 1;
@@ -1758,6 +1872,11 @@ function duplicateReason_(found, fields) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
+    CLASSIFY_VERSION: CLASSIFY_VERSION,
+    reclassifyRows: reclassifyRows,
+    autoStatusValue: autoStatusValue,
+    withoutClassifyNotes_: withoutClassifyNotes_,
+    rowSourceKind_: rowSourceKind_,
     EXTRACT_VERSION: EXTRACT_VERSION,
     normalizeExtractText: normalizeExtractText,
     logicalHebrewText: logicalHebrewText,

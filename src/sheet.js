@@ -335,7 +335,11 @@ function planInvoiceRows(existing, incoming, version) {
     var fields = Object.keys(row);
     for (var k = 0; k < fields.length; k++) copy[fields[k]] = row[fields[k]];
     if (version != null && version !== '') copy.extract_version = version;
-    if (key && seenDoc[key]) copy.status = 'DUPLICATE';
+    if (key && seenDoc[key]) {
+      copy.status = 'DUPLICATE';
+      // The system set it, so auto_status says so: it is not a status set by hand.
+      if (copy.auto_status) copy.auto_status = String(copy.auto_status).split(':')[0] + ':DUPLICATE';
+    }
     writes.push(copy);
     if (id) seenSource[id] = true;
     if (key) seenDoc[key] = true;
@@ -466,6 +470,44 @@ function writeInvoiceNotes(updates) {
   return written;
 }
 
+/**
+ * Writes status, notes and auto_status of the rows a new sort changed,
+ * found by their source. One read, one write per column.
+ * @param {Array<{source: string, status: string, notes: string, auto_status: string}>} changes
+ * @return {number} rows written
+ */
+function writeInvoiceClassification(changes) {
+  var bySource = {};
+  var list = changes || [];
+  var i;
+  for (i = 0; i < list.length; i++) if (list[i] && list[i].source) bySource[String(list[i].source)] = list[i];
+  if (!Object.keys(bySource).length) return 0;
+  var sheet = invoiceSheet_();
+  var last = sheet.getLastRow();
+  if (last < 2) return 0;
+  var col = {};
+  for (i = 0; i < INVOICE_HEADERS.length; i++) col[INVOICE_HEADERS[i]] = i;
+  var values = sheet.getRange(2, 1, last - 1, INVOICE_HEADERS.length).getValues();
+  var written = 0;
+  for (var r = 0; r < values.length; r++) {
+    var change = bySource[String(values[r][col.source] || '')];
+    if (!change) continue;
+    values[r][col.status] = change.status;
+    values[r][col.notes] = change.notes;
+    values[r][col.auto_status] = change.auto_status;
+    written++;
+  }
+  if (!written) return 0;
+  ['status', 'notes', 'auto_status'].forEach(function (name) {
+    sheet.getRange(2, col[name] + 1, values.length, 1).setValues(
+      values.map(function (row) {
+        return [row[col[name]]];
+      })
+    );
+  });
+  return written;
+}
+
 function readInvoiceRows() {
   var sheet = invoiceSheet_();
   var values = sheet.getDataRange().getValues();
@@ -543,6 +585,7 @@ function appendInvoiceRows(rows) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
+    writeInvoiceClassification: writeInvoiceClassification,
     COLLECT_CURSOR_PROPERTY: COLLECT_CURSOR_PROPERTY,
     RUN_TIME_BUDGET_MS: RUN_TIME_BUDGET_MS,
     normalizeBatchSize: normalizeBatchSize,
