@@ -64,7 +64,7 @@ The office's pack then also holds Elad's invoices for the month. Elad's mailbox 
 
 ### After a code update
 
-Paste the new code as usual (next section). Monthly runs and every batch use the new code at once: the run page only schedules the batches. The page itself does not: **Deploy → Manage deployments → Edit → Version: New version**. When an update asks for a new permission, each person opens the run page again and approves it.
+Paste the new code as usual (next section), then update the existing web app deployment to a new version, keeping the same link: **Deploy → Manage deployments → Edit → Version: New version**. A batch started from the run page (the `continueMonthlyJob` trigger), and every batch after it, runs the deployment's version, not the code you just pasted. Until the deployment is updated, the page and its batches keep running the old code. To check, the executions log shows which version `continueMonthlyJob` ran on. When an update asks for a new permission, each person opens the run page again and approves it.
 
 ## Updating an existing copy
 
