@@ -381,6 +381,18 @@ function runReportReason_(notes) {
     .join('; ');
 }
 
+/** One REVIEW file as the runner reads it: vendor, date, total, reason in Hebrew, link. Pure. */
+function reviewItemView(row) {
+  var doc = row || {};
+  return {
+    vendor: String(doc.vendor_name || '').trim(),
+    date: canonicalDate_(doc.doc_date) || '',
+    total: runReportMoney_(doc.total, doc.currency) || '',
+    reason: runReportReason_(doc.notes) || '',
+    link: String(doc.file_link || '').trim()
+  };
+}
+
 /**
  * The REVIEW files of a month for the skill, which goes through them with the
  * runner one by one: REVIEW_COUNT=n, then one ITEM= line per file,
@@ -392,14 +404,14 @@ function reviewItemLines(review) {
   var list = review || [];
   var lines = ['REVIEW_COUNT=' + list.length];
   for (var i = 0; i < list.length; i++) {
-    var row = list[i] || {};
+    var view = reviewItemView(list[i]);
     var cells = [
       i + 1,
-      row.vendor_name || '—',
-      canonicalDate_(row.doc_date) || '—',
-      runReportMoney_(row.total, row.currency) || '—',
-      runReportReason_(row.notes) || '—',
-      row.file_link || '—'
+      view.vendor || '—',
+      view.date || '—',
+      view.total || '—',
+      view.reason || '—',
+      view.link || '—'
     ].map(function (cell) {
       return String(cell).replace(/\s+/g, ' ').replace(/\|/g, '/').trim();
     });
@@ -434,6 +446,9 @@ function runReportMonth_(month) {
  *   rows?: Object[], draftUrl?: string, pdfUrl?: string, pages?: number, sheetUrl?: string, folderUrl?: string}} input
  * @return {{to: string, subject: string, body: string, htmlBody: string}}
  */
+/** Before the review page link (9.18): one card per file, and the pack updates itself. */
+var RUN_REPORT_REVIEW_PAGE_ = 'מחליטים על כל מסמך בדף הבדיקה, עם תצוגה של הקובץ. בסוף החבילה והטיוטה מתעדכנות לבד: ';
+
 function buildRunReportMail(input) {
   var source = input || {};
   var to = String(source.to || '').trim();
@@ -514,8 +529,11 @@ function buildRunReportMail(input) {
   text.push('', boxHead.join(' | '));
   for (i = 0; i < boxRows.length; i++) text.push(boxRows[i].join(' | '));
   if (totals.length) text.push('', totals.join('\n'));
+  var reviewUrl = String(source.reviewUrl || '').trim();
   if (reviewRows.length) {
-    text.push('', 'לבדיקה ידנית (לא בחבילה):', reviewHead.join(' | '));
+    text.push('', 'לבדיקה ידנית (לא בחבילה):');
+    if (reviewUrl) text.push(RUN_REPORT_REVIEW_PAGE_ + reviewUrl);
+    text.push(reviewHead.join(' | '));
     for (i = 0; i < reviewRows.length; i++) text.push(reviewRows[i].join(' | '));
   }
   if (links.length) {
@@ -551,7 +569,13 @@ function buildRunReportMail(input) {
   );
   html.push(table(boxHead, boxRows));
   for (i = 0; i < totals.length; i++) html.push('<p><b>' + runReportEscape_(totals[i]) + '</b></p>');
-  if (reviewRows.length) html.push('<h3>לבדיקה ידנית (לא בחבילה)</h3>', table(reviewHead, reviewRows, reviewLinks));
+  if (reviewRows.length) {
+    html.push('<h3>לבדיקה ידנית (לא בחבילה)</h3>');
+    if (reviewUrl) {
+      html.push('<p><b>' + runReportEscape_(RUN_REPORT_REVIEW_PAGE_) + '<a href="' + runReportEscape_(reviewUrl) + '">פתיחת דף הבדיקה</a></b></p>');
+    }
+    html.push(table(reviewHead, reviewRows, reviewLinks));
+  }
   if (links.length) {
     html.push('<h3>מה נוצר</h3><ul>');
     for (i = 0; i < links.length; i++) {
@@ -1830,6 +1854,7 @@ function writeAccuracyReport(invoices, answerKey) {
 if (typeof module !== 'undefined') {
   module.exports = {
     reviewItemLines: reviewItemLines,
+    reviewItemView: reviewItemView,
     writeComparisonGrid: writeComparisonGrid,
     ACCURACY_FIELDS: ACCURACY_FIELDS,
     fieldValuesEqual: fieldValuesEqual,

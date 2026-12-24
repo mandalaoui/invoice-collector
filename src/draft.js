@@ -117,6 +117,9 @@ function draftReviewLines_(review) {
 var DRAFT_REVIEW_HEAD_ = 'לבדיקה שלך לפני השליחה: המסמכים האלה סומנו לבדיקה ולא נכללו בחבילה. ' +
   'מחליטים על כל אחד, ומוחקים את הפסקה הזו לפני השליחה.';
 
+/** Before the link to the review page (9.18): deciding there updates this draft. */
+var DRAFT_REVIEW_PAGE_ = 'הכי נוח להחליט בדף הבדיקה, והטיוטה הזו תתעדכן לבד: ';
+
 function draftTotalLines_(summary) {
   var byCurrency = (summary && summary.byCurrency) || {};
   var codes = Object.keys(byCurrency).sort(function (a, b) {
@@ -166,10 +169,12 @@ function buildAccountantDraft(input) {
   var closing = ['תודה,'];
   if (company) closing.push(company);
   var review = draftReviewLines_(summary.review);
+  var reviewUrl = String(source.reviewUrl || '').trim();
 
   var text = [];
   if (review.length) {
     text.push('*** ' + DRAFT_REVIEW_HEAD_);
+    if (reviewUrl) text.push(DRAFT_REVIEW_PAGE_ + reviewUrl);
     for (var r = 0; r < review.length; r++) text.push('- ' + review[r].text + (review[r].link ? ': ' + review[r].link : ''));
     text.push('***', '');
   }
@@ -189,7 +194,11 @@ function buildAccountantDraft(input) {
   var html = ['<div dir="rtl" style="font-family:Arial,sans-serif;text-align:right;">'];
   if (review.length) {
     html.push('<div style="border:2px solid #e0a800;background:#fff8e1;padding:8px 12px;margin-bottom:12px;">');
-    html.push('<p><b>' + escapeDraftHtml_(DRAFT_REVIEW_HEAD_) + '</b></p><ul>');
+    html.push('<p><b>' + escapeDraftHtml_(DRAFT_REVIEW_HEAD_) + '</b></p>');
+    if (reviewUrl) {
+      html.push('<p>' + escapeDraftHtml_(DRAFT_REVIEW_PAGE_) + '<a href="' + escapeDraftHtml_(reviewUrl) + '">דף הבדיקה</a></p>');
+    }
+    html.push('<ul>');
     for (var h = 0; h < review.length; h++) {
       html.push(
         '<li>' + escapeDraftHtml_(review[h].text) +
@@ -324,7 +333,8 @@ function draftMonthlyPack(summary, month, links, extra) {
     summary: summary,
     companyName: config.company_name,
     pdfUrl: links && links.pdfUrl,
-    pdfAttached: attachments.length > 0
+    pdfAttached: attachments.length > 0,
+    reviewUrl: links && links.reviewUrl
   });
   return saveAccountantDraft(draft, attachments);
 }

@@ -47,6 +47,7 @@ Open the run page signed in to the work account and approve the Google permissio
 - **חבר הרצה חודשית** (connect) turns on this person's run on day 2 at 08:00 for the previous month. **נתק** turns it off.
 - Add `?month=2026-11` to the link to open it with a month filled in.
 - For tools: `?run=2026-11` runs that month and answers in plain text with the same `KEY=value` lines; `?view=status` shows the last run. The page itself sits in a Google frame that browser tools cannot read.
+- Review page: `?view=review_page&month=2026-11` shows one card per file of the person's pack that was marked for review: the file itself beside what was read, and the buttons "חשבונית", "לא חשבונית", "השאר לבדיקה". A button sets that row's `status` in the sheet; when every file is decided the page makes the pack again (merged PDF and the same draft, no Gmail, no OCR, no mail). The draft and the run report link it once the run page has been opened after the update.
 
 The skill `eb-invoice-collector` does the same from Claude: it opens the run page, runs the month, and checks that the draft is ready.
 

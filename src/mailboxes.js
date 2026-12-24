@@ -250,9 +250,9 @@ function webRequest(params) {
   var view = String(source.view || '').trim();
   if (view === 'status') return { kind: 'status', month: '' };
   if (view === 'diagnose') return { kind: 'diagnose', month: '' };
-  if (view === 'review') {
+  if (view === 'review' || view === 'review_page') {
     var asked = String(source.month || '').trim();
-    return { kind: 'review', month: /^\d{4}-\d{2}$/.test(asked) ? asked : '' };
+    return { kind: view, month: /^\d{4}-\d{2}$/.test(asked) ? asked : '' };
   }
   var month = String(source.month || '').trim();
   return { kind: 'page', month: /^\d{4}-\d{2}$/.test(month) ? month : '' };
@@ -433,6 +433,8 @@ function textOutput_(lines) {
 function doGet(e) {
   var email = currentMailbox_();
   var request = webRequest((e && e.parameter) || {});
+  rememberWebAppUrl_();
+  if (request.kind === 'review_page') return reviewPageOutput_(request.month);
   if (request.kind === 'bad') return textOutput_(['STATUS=error', 'ERROR=month must be YYYY-MM, for example 2026-11']);
   if (request.kind === 'status') {
     var status = myLastRun();

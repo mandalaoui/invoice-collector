@@ -1038,7 +1038,8 @@ function publishMonth_(config, month, collected, mailboxes) {
     folderUrl: folder.getUrl(),
     sheetUrl: sheetUrl,
     pdfUrl: pdf.url || '',
-    pdfFileId: pdf.fileId || ''
+    pdfFileId: pdf.fileId || '',
+    reviewUrl: reviewPageUrl_(month)
   }, {
     coverage: {
       scanned: collected && collected.scanned ? collected.scanned : 0,
@@ -1139,7 +1140,8 @@ function sendRunReport_(me, config, month, scanned, mailboxes, missing, result) 
       pdfUrl: result.pdfUrl,
       pages: result.pages,
       sheetUrl: result.sheetUrl,
-      folderUrl: result.folderUrl
+      folderUrl: result.folderUrl,
+      reviewUrl: reviewPageUrl_(month)
     });
     GmailApp.sendEmail(me, mail.subject, mail.body, { htmlBody: mail.htmlBody });
     return '';
