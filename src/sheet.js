@@ -6,7 +6,8 @@
  */
 
 var COLLECT_CURSOR_PROPERTY = 'COLLECT_CURSOR';
-var RUN_TIME_BUDGET_MS = 5 * 60 * 1000;
+/** Counted from the start of the run, scan included; Apps Script stops a run at 6 minutes. */
+var RUN_TIME_BUDGET_MS = 4 * 60 * 1000;
 
 function normalizeBatchSize(value, fallback) {
   var number = Number(value);

@@ -621,14 +621,32 @@ function isDriveRateLimit_(error) {
   return String(error && error.message ? error.message : error).indexOf('User rate limit exceeded') >= 0;
 }
 
-/** Up to 3 retries, 30 seconds apart, only for Drive's user rate limit. */
+/**
+ * A monthly batch turns the waits off: a 30-second sleep inside the batch
+ * spends its time budget, so the batch ends on the first rate limit and the
+ * next one starts after OCR_WAIT_MS. Other callers keep the retries.
+ */
+var driveRetryWaits_ = true;
+
+function setDriveRetryWaits_(on) {
+  var before = driveRetryWaits_;
+  driveRetryWaits_ = !!on;
+  return before;
+}
+
+/** Retry Drive's user rate limit, up to 3 times, only while waits are on. */
+function driveRetryAllowed(error, attempt, waitsOn) {
+  return !!waitsOn && isDriveRateLimit_(error) && attempt < 3;
+}
+
+/** Up to 3 retries, 30 seconds apart, only for Drive's user rate limit (none in a batch). */
 function withDriveRetry_(run) {
   var attempt = 0;
   while (true) {
     try {
       return run();
     } catch (error) {
-      if (!isDriveRateLimit_(error) || attempt >= 3) throw error;
+      if (!driveRetryAllowed(error, attempt, driveRetryWaits_)) throw error;
       attempt++;
       if (typeof Logger !== 'undefined' && Logger.log) {
         Logger.log('User rate limit exceeded, waiting 30s, retry %s/3', attempt);
@@ -867,6 +885,7 @@ if (typeof module !== 'undefined') {
     driveOcrText_: driveOcrText_,
     readDriveFileText: readDriveFileText,
     ocrCacheLookup_: ocrCacheLookup_,
-    isDriveRateLimit_: isDriveRateLimit_
+    isDriveRateLimit_: isDriveRateLimit_,
+    driveRetryAllowed: driveRetryAllowed
   };
 }

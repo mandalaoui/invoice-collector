@@ -478,7 +478,12 @@ function checkSharedAccess_() {
   return config;
 }
 
-/** Run page: collect `month` for this person and make their pack. Returns the result lines. */
+/**
+ * Run page: starts collecting `month` for this person. The page does not run
+ * the batch itself: it schedules it, so every batch runs from a time trigger,
+ * with the same code (the project's latest code; a web app deployment keeps
+ * an older version) and the full time limit. Returns the result lines.
+ */
 function runMyMonth(month) {
   var text = String(month || '').trim();
   if (!/^\d{4}-\d{2}$/.test(text)) throw new Error('month must be YYYY-MM, for example 2026-11');
@@ -492,15 +497,11 @@ function runMyMonth(month) {
       writeLastRun_({ status: 'error', month: text, mailbox: currentMailbox_(), error: String(error && error.message ? error.message : error) })
     );
   }
-  try {
-    var result = runMonthlyJob(text);
-    if (result && result.busy) {
-      return runResultLines(writeLastRun_({ status: 'busy', month: text, mailbox: currentMailbox_() }));
-    }
-  } catch (ignore) {
-    // The run already wrote the error to RunLog and to LAST_RUN.
-  }
-  return runResultLines(readLastRun_());
+  queueMonthProgress_(text);
+  scheduleContinueRun_(CONTINUE_DELAY_MS);
+  return runResultLines(
+    writeLastRun_({ status: 'partial', month: text, mailbox: currentMailbox_(), note: 'the first batch starts within a minute or two' })
+  );
 }
 
 /**

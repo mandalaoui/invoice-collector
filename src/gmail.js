@@ -250,73 +250,67 @@ function mergeClientMessages(primary, extra) {
 }
 
 function fetchMessagesById(ids, timeZone) {
-  var zone = timeZone || 'Asia/Jerusalem';
   var out = [];
   var seen = {};
   var list = ids || [];
-  var i;
-  for (i = 0; i < list.length; i++) {
+  for (var i = 0; i < list.length; i++) {
     var id = String(list[i] || '');
     if (!id || seen[id]) continue;
     seen[id] = true;
-    var message = null;
+    var row = null;
     try {
-      message = GmailApp.getMessageById(id);
+      row = readClientMessage_(id, timeZone);
     } catch (ignore) {
-      message = null;
+      row = null;
     }
-    if (!message) continue;
-    var labels = [];
-    var threadId = '';
-    try {
-      var thread = message.getThread();
-      threadId = thread.getId();
-      var labelObjects = thread.getLabels();
-      for (var n = 0; n < labelObjects.length; n++) labels.push(labelObjects[n].getName());
-    } catch (ignore) {
-      labels = [];
-    }
-    var body = messageBodyText_(message);
-    out.push({
-      id: message.getId(),
-      threadId: threadId,
-      subject: message.getSubject(),
-      from: message.getFrom(),
-      dateYmd: Utilities.formatDate(message.getDate(), zone, 'yyyy-MM-dd'),
-      labelNames: labels,
-      attachments: clientAttachmentList_(message),
-      body: body,
-      hasBody: body.length > 0
-    });
+    if (row) out.push(row);
   }
   return out;
 }
 
-function clientMessagesFromThread_(thread, timeZone) {
+/**
+ * One message with its body, files and labels. Null when Gmail has no such
+ * message; a failed read (quota, a passing error) throws.
+ */
+function readClientMessage_(id, timeZone) {
+  var zone = timeZone || 'Asia/Jerusalem';
+  var message = GmailApp.getMessageById(id);
+  if (!message) return null;
   var labels = [];
-  var labelObjects = thread.getLabels();
-  for (var i = 0; i < labelObjects.length; i++) labels.push(labelObjects[i].getName());
-  var messages = thread.getMessages();
-  var rows = [];
-  for (var m = 0; m < messages.length; m++) {
-    var message = messages[m];
-    var body = messageBodyText_(message);
-    rows.push({
-      id: message.getId(),
-      threadId: thread.getId(),
-      subject: message.getSubject(),
-      from: message.getFrom(),
-      dateYmd: Utilities.formatDate(message.getDate(), timeZone, 'yyyy-MM-dd'),
-      labelNames: labels,
-      attachments: clientAttachmentList_(message),
-      body: body,
-      hasBody: body.length > 0
-    });
+  var threadId = '';
+  try {
+    var thread = message.getThread();
+    threadId = thread.getId();
+    var labelObjects = thread.getLabels();
+    for (var n = 0; n < labelObjects.length; n++) labels.push(labelObjects[n].getName());
+  } catch (ignore) {
+    labels = [];
   }
-  return rows;
+  var body = messageBodyText_(message);
+  return {
+    id: message.getId(),
+    threadId: threadId,
+    subject: message.getSubject(),
+    from: message.getFrom(),
+    dateYmd: Utilities.formatDate(message.getDate(), zone, 'yyyy-MM-dd'),
+    labelNames: labels,
+    attachments: clientAttachmentList_(message),
+    body: body,
+    hasBody: body.length > 0
+  };
+}
+
+/** A Gmail failure that passes (quota, server error), not a message that is gone. */
+function gmailFailureIsPassing(error) {
+  var text = String(error && error.message ? error.message : error);
+  return /too many times|quota|rate limit|limit exceeded|service unavailable|server error|internal error|timed? ?out|try again|backend/i.test(text);
 }
 
 /**
+ * The month's candidates, light: id, thread, date and the thread's labels
+ * only. No body, attachment or link is read here; the batch reads those for
+ * each message it works on (readClientMessage_), inside its time budget.
+ * Each thread is read once, even when several queries find it.
  * Settings queries only. No fixture subject list and no from:me requirement.
  * Logs each final query and the number of threads it returned.
  * @param {string[]} queries
@@ -329,7 +323,7 @@ function readClientMessages(queries, timeZone) {
   var queryLogs = [];
   var queryCounts = [];
   var found = [];
-  var seenThreads = {};
+  var rowsByThread = {};
   if (!list.length) {
     var emptyLine = 'gmail queries=0 count=0';
     queryLogs.push(emptyLine);
@@ -343,16 +337,37 @@ function readClientMessages(queries, timeZone) {
     if (typeof Logger !== 'undefined' && Logger.log) Logger.log(line);
     var candidates = 0;
     for (var t = 0; t < threads.length; t++) {
-      var thread = threads[t];
-      var rows = clientMessagesFromThread_(thread, zone);
+      var id = threads[t].getId();
+      if (rowsByThread[id]) {
+        candidates += rowsByThread[id].length;
+        continue;
+      }
+      var rows = lightMessagesFromThread_(threads[t], zone);
+      rowsByThread[id] = rows;
       candidates += rows.length;
-      if (seenThreads[thread.getId()]) continue;
-      seenThreads[thread.getId()] = true;
       found = found.concat(rows);
     }
     queryCounts.push(candidates);
   }
   return { messages: found, queryLogs: queryLogs, queryCounts: queryCounts };
+}
+
+function lightMessagesFromThread_(thread, timeZone) {
+  var labels = [];
+  var labelObjects = thread.getLabels();
+  for (var i = 0; i < labelObjects.length; i++) labels.push(labelObjects[i].getName());
+  var threadId = thread.getId();
+  var messages = thread.getMessages();
+  var rows = [];
+  for (var m = 0; m < messages.length; m++) {
+    rows.push({
+      id: messages[m].getId(),
+      threadId: threadId,
+      dateYmd: Utilities.formatDate(messages[m].getDate(), timeZone, 'yyyy-MM-dd'),
+      labelNames: labels
+    });
+  }
+  return rows;
 }
 
 /**
@@ -749,6 +764,8 @@ if (typeof module !== 'undefined') {
     textWithLinks: textWithLinks,
     mergeClientMessages: mergeClientMessages,
     partitionCollectMessages: partitionCollectMessages,
+    hasProcessedLabel_: hasProcessedLabel_,
+    gmailFailureIsPassing: gmailFailureIsPassing,
     readClientMessages: readClientMessages,
     labelClientThreads: labelClientThreads,
     buildFixtureSearchQueries: buildFixtureSearchQueries,

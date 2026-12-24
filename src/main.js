@@ -150,15 +150,176 @@ function storeClientPlan_(plan, month, settings, existing, folder, config, mailb
   return { folder: target, rows: rows, row: rows[0] };
 }
 
+var COLLECT_DONE_PROPERTY = 'COLLECT_DONE';
+/** One Script Property value holds at most 9 KB. */
+var COLLECT_DONE_CHUNK = 8000;
+
 /**
- * Searches Gmail with Settings queries, the month window, and -label.
- * Does not filter by fixture subject. Saves new files and writes sheet rows.
+ * Messages of `month` this person already finished under `version`:
+ * w = worked (it has rows), n = nothing to save; s = started and not
+ * finished (some of its files may be saved, its old rows may be gone), so it
+ * stays pending even when the search or the stale list no longer brings it.
+ * Another month or version starts empty, so a new EXTRACT_VERSION reads
+ * every message again.
+ * @return {{month: string, version: string, w: Object<string, boolean>, n: Object<string, boolean>, s: Object<string, boolean>}}
+ */
+function collectDoneState(saved, month, version) {
+  var empty = { month: month, version: String(version == null ? '' : version), w: {}, n: {}, s: {} };
+  if (!saved || saved.month !== month || String(saved.version == null ? '' : saved.version) !== empty.version) return empty;
+  var lists = ['w', 'n', 's'];
+  for (var l = 0; l < lists.length; l++) {
+    var ids = saved[lists[l]] || [];
+    for (var i = 0; i < ids.length; i++) if (ids[i]) empty[lists[l]][String(ids[i])] = true;
+  }
+  return empty;
+}
+
+/** The done state as property values: one header, then chunks of COLLECT_DONE_CHUNK characters. */
+function encodeCollectDone(state) {
+  var text = JSON.stringify({
+    month: state.month,
+    version: state.version,
+    w: Object.keys(state.w || {}),
+    n: Object.keys(state.n || {}),
+    s: Object.keys(state.s || {})
+  });
+  var chunks = [];
+  for (var i = 0; i < text.length; i += COLLECT_DONE_CHUNK) chunks.push(text.slice(i, i + COLLECT_DONE_CHUNK));
+  return chunks.length ? chunks : ['{}'];
+}
+
+function decodeCollectDone(chunks) {
+  try {
+    return JSON.parse((chunks || []).join('')) || null;
+  } catch (ignore) {
+    return null;
+  }
+}
+
+/**
+ * A message is done when it is listed with nothing to save, or listed as
+ * worked and still has rows (Reset month deletes rows, so it is read again).
+ */
+function messageDone(done, storedIds, id) {
+  if (!done) return false;
+  if (done.n[id]) return true;
+  return !!(done.w[id] && storedIds && storedIds[id]);
+}
+
+/**
+ * The messages this run still has to read, in order: the month's kept
+ * candidates, then messages whose rows were saved by an older version, then
+ * messages a stopped batch started.
+ * @param {Array<{id: string, threadId?: string}>} kept
+ * @param {string[]} staleIds
+ * @return {Array<{id: string, threadId: string}>}
+ */
+function pendingCollectMessages(kept, staleIds, done, storedIds) {
+  var out = [];
+  var seen = {};
+  var list = kept || [];
+  var i;
+  for (i = 0; i < list.length; i++) {
+    var id = String((list[i] && list[i].id) || '');
+    if (!id || seen[id]) continue;
+    seen[id] = true;
+    if (messageDone(done, storedIds, id)) continue;
+    out.push({ id: id, threadId: String(list[i].threadId || '') });
+  }
+  var stale = staleIds || [];
+  for (i = 0; i < stale.length; i++) {
+    var sid = String(stale[i] || '');
+    if (!sid || seen[sid]) continue;
+    seen[sid] = true;
+    if (messageDone(done, storedIds, sid)) continue;
+    out.push({ id: sid, threadId: '' });
+  }
+  var started = Object.keys((done && done.s) || {});
+  for (i = 0; i < started.length; i++) {
+    if (seen[started[i]]) continue;
+    seen[started[i]] = true;
+    if (messageDone(done, storedIds, started[i])) continue;
+    out.push({ id: started[i], threadId: '' });
+  }
+  return out;
+}
+
+/**
+ * Threads to label processed: touched by this run, not labeled yet, at least
+ * one message with rows, and every candidate message of the month in them done.
+ * @param {Array<{id: string, threadId: string, labelNames?: string[]}>} kept
+ * @param {Object<string, boolean>} touched thread ids this run finished a message in
+ */
+function threadsDoneToLabel(kept, done, storedIds, touched, processedLabel) {
+  var open = {};
+  var worked = {};
+  var labeled = {};
+  var order = [];
+  var list = kept || [];
+  for (var i = 0; i < list.length; i++) {
+    var threadId = String(list[i].threadId || '');
+    if (!threadId || !touched[threadId]) continue;
+    if (!Object.prototype.hasOwnProperty.call(open, threadId)) {
+      open[threadId] = false;
+      order.push(threadId);
+    }
+    if (hasProcessedLabel_(list[i].labelNames, processedLabel)) labeled[threadId] = true;
+    if (!messageDone(done, storedIds, list[i].id)) open[threadId] = true;
+    if (done.w[list[i].id]) worked[threadId] = true;
+  }
+  var out = [];
+  for (i = 0; i < order.length; i++) {
+    if (!open[order[i]] && worked[order[i]] && !labeled[order[i]]) out.push(order[i]);
+  }
+  return out;
+}
+
+function readCollectDone_(month, version) {
+  var props = PropertiesService.getUserProperties();
+  var head = props.getProperty(COLLECT_DONE_PROPERTY);
+  var count = Number(head) || 0;
+  var chunks = [];
+  for (var i = 1; i <= count; i++) chunks.push(props.getProperty(COLLECT_DONE_PROPERTY + '_' + i) || '');
+  return collectDoneState(decodeCollectDone(chunks), month, version);
+}
+
+function writeCollectDone_(state) {
+  var props = PropertiesService.getUserProperties();
+  var before = Number(props.getProperty(COLLECT_DONE_PROPERTY)) || 0;
+  var chunks = encodeCollectDone(state);
+  var values = {};
+  for (var i = 0; i < chunks.length; i++) values[COLLECT_DONE_PROPERTY + '_' + (i + 1)] = chunks[i];
+  values[COLLECT_DONE_PROPERTY] = String(chunks.length);
+  props.setProperties(values);
+  for (var k = chunks.length + 1; k <= before; k++) props.deleteProperty(COLLECT_DONE_PROPERTY + '_' + k);
+}
+
+/** Reset month: this person's finished list starts over. */
+function clearCollectDone_() {
+  var props = PropertiesService.getUserProperties();
+  var count = Number(props.getProperty(COLLECT_DONE_PROPERTY)) || 0;
+  for (var i = 1; i <= count; i++) props.deleteProperty(COLLECT_DONE_PROPERTY + '_' + i);
+  props.deleteProperty(COLLECT_DONE_PROPERTY);
+}
+
+/**
+ * Searches Gmail with Settings queries and the month window, light (ids,
+ * dates, labels). Then reads, one message at a time and inside the time
+ * budget, only the messages not finished yet: their body, files and links,
+ * and saves their files and rows. A finished message is remembered, so the
+ * next batch does not read it again.
  * @param {Object} config
- * @param {{messageLimit?: number, documentLimit?: number}=} limit
- * @return {{month: string, messages: number, rows: number, queryLogs: string[]}}
+ * @param {{messageLimit?: number, documentLimit?: number, startedAt?: number, budgetMs?: number}=} limit
+ *   startedAt is when the run began (the budget counts the scan too)
+ * @return {{month: string, messages: number, rows: number, files: number, remaining: number, queryLogs: string[]}}
  */
 function collectClientMonth(config, limit) {
   var source = config || {};
+  var options = limit || {};
+  var startedAt = Number(options.startedAt) || Date.now();
+  var budgetMs = options.budgetMs != null ? Number(options.budgetMs) : RUN_TIME_BUDGET_MS;
+  var messageCap = Number(options.messageLimit) > 0 ? Number(options.messageLimit) : Infinity;
+  var documentCap = Number(options.documentLimit) > 0 ? Number(options.documentLimit) : Infinity;
   var month = resolveCollectMonth(source.month, source.today || todayYmd_());
   var plan = buildCollectQueries({
     month: month,
@@ -176,100 +337,157 @@ function collectClientMonth(config, limit) {
     processedLabel: source.processed_label,
     storedMessageIds: storedMessageIds_(existing)
   });
-  var selected = mergeClientMessages(
+  var done = readCollectDone_(plan.month, EXTRACT_VERSION);
+  var pending = pendingCollectMessages(
     partitioned.kept,
-    fetchMessagesById(staleMessageIds(rowsOfMailbox(existing, mailbox), EXTRACT_VERSION), zone)
+    staleMessageIds(rowsOfMailbox(existing, mailbox), EXTRACT_VERSION),
+    done,
+    storedMessageIds_(existing)
   );
-  var skipped = partitioned.skipped;
-  var keptLine = 'gmail kept=' + selected.length + ' month=' + plan.month;
+  var keptLine = 'gmail kept=' + partitioned.kept.length + ' pending=' + pending.length + ' month=' + plan.month;
   searched.queryLogs.push(keptLine);
   if (typeof Logger !== 'undefined' && Logger.log) Logger.log(keptLine);
-  var responses = {};
-  var s;
-  for (s = 0; s < selected.length; s++) responses[selected[s].id] = responsesForMessage_(selected[s]);
-  var plans = buildCollectWork(selected, responses, noticeWithoutInvoice).plans;
-  var plannedIds = {};
-  var p;
-  for (p = 0; p < plans.length; p++) plannedIds[plans[p].messageId] = true;
-  for (p = 0; p < selected.length; p++) {
-    if (plannedIds[selected[p].id]) continue;
-    skipped['no invoice attachment or body'] = (skipped['no invoice attachment or body'] || 0) + 1;
-  }
-  var coverage = formatRunCoverage(searched.queryCounts, skipped, searched.messages.length);
-  var stored = splitStoredPlans(plans, existing, function (messageId) {
-    return messageVersionStale(existing, messageId, EXTRACT_VERSION);
-  });
-  var capped = limitCollectPlans(stored.todo, limit || {});
   var settings = clientExtractConfig_(source, plan.month);
-  var startedAt = Date.now();
-  var seen = {};
+  var read = 0;
   var processed = 0;
+  var finishedCount = 0;
   var written = 0;
   var files = 0;
   var rateLimited = '';
   var folder = null;
-  var finished = stored.done.slice();
-  for (var i = 0; i < capped.length; i++) {
-    var item = capped[i];
-    if (!seen[item.messageId]) {
+  var touched = {};
+  var unsaved = 0;
+  var stop = false;
+  var waitsBefore = setDriveRetryWaits_(false);
+  try {
+    for (var i = 0; i < pending.length && !stop; i++) {
+      if (processed >= messageCap || files >= documentCap) break;
       // The first message always runs, so every run moves the month forward.
-      if (processed > 0 && runShouldStop(startedAt, Date.now(), RUN_TIME_BUDGET_MS, processed, 0) === 'time') break;
-      seen[item.messageId] = true;
-      processed++;
-      if (messageVersionStale(existing, item.messageId, EXTRACT_VERSION)) {
-        deleteInvoiceSources_(sourcesForMessage(existing, item.messageId));
-        var remain = [];
-        var r;
-        for (r = 0; r < existing.length; r++) {
-          if (messageIdFromSource(existing[r] && existing[r].source) !== item.messageId) remain.push(existing[r]);
-        }
-        existing = remain;
-      }
-    }
-    var key = clientSourceKey_(item);
-    if (item.rowOnly) {
-      if (!rowAlreadyStored_(existing, key)) {
-        var row = item.fields || {};
-        row.extract_version = EXTRACT_VERSION;
-        row.mailbox = mailbox;
-        appendInvoiceRows([row]);
-        existing.push(row);
-        written++;
-      }
-      finished.push(item);
-      continue;
-    }
-    if (!rowAlreadyStored_(existing, key)) {
+      if (read > 0 && runShouldStop(startedAt, Date.now(), budgetMs, 0, 0) === 'time') break;
+      var message = null;
+      var readError = null;
       try {
-        var stored = storeClientPlan_(item, plan.month, settings, existing, folder, source, mailbox);
+        message = readClientMessage_(pending[i].id, zone);
       } catch (error) {
-        // Drive's OCR quota (after its own retries): end the batch here and
-        // continue later. The item is not finished, so it runs again.
-        if (!isDriveRateLimit_(error)) throw error;
-        rateLimited = String(error && error.message ? error.message : error).slice(0, 200);
-        break;
+        readError = error;
       }
-      files++;
-      folder = stored.folder;
-      var storedRows = stored.rows || [stored.row];
-      var s;
-      for (s = 0; s < storedRows.length; s++) existing.push(storedRows[s]);
-      written += storedRows.length;
+      read++;
+      var kind = '';
+      if (!message) {
+        // The search just found it, or Gmail failed for a while (quota): never
+        // "nothing to save". End the batch and try again, or fail clearly.
+        if (pending[i].threadId || (readError && gmailFailureIsPassing(readError))) {
+          if (files > 0 || written > 0 || finishedCount > 0) break;
+          throw new Error(
+            'Gmail could not read message ' + pending[i].id + ': ' +
+              String(readError && readError.message ? readError.message : readError || 'not found')
+          );
+        }
+        kind = 'n'; // a stale or started message that is no longer in Gmail
+      } else {
+        var responses = {};
+        responses[message.id] = responsesForMessage_(message);
+        var plans = buildCollectWork([message], responses, noticeWithoutInvoice).plans;
+        if (!plans.length) {
+          kind = 'n';
+        } else {
+          var isStale = messageVersionStale(existing, message.id, EXTRACT_VERSION);
+          var split = splitStoredPlans(plans, existing, function () {
+            return isStale;
+          });
+          if (split.todo.length) {
+            processed++;
+            // Saved before any file or delete: if the batch stops inside this
+            // message, the next batch still reads it.
+            done.s[message.id] = true;
+            writeCollectDone_(done);
+            if (isStale) {
+              deleteInvoiceSources_(sourcesForMessage(existing, message.id));
+              var remain = [];
+              for (var r = 0; r < existing.length; r++) {
+                if (messageIdFromSource(existing[r] && existing[r].source) !== message.id) remain.push(existing[r]);
+              }
+              existing = remain;
+            }
+          }
+          var all = true;
+          for (var t = 0; t < split.todo.length; t++) {
+            var item = split.todo[t];
+            // Between files too: one message with several scans must not run past the budget.
+            if ((files > 0 || written > 0) && runShouldStop(startedAt, Date.now(), budgetMs, 0, 0) === 'time') {
+              all = false;
+              stop = true;
+              break;
+            }
+            if (!item.rowOnly && files >= documentCap) {
+              all = false;
+              stop = true;
+              break;
+            }
+            var key = clientSourceKey_(item);
+            if (rowAlreadyStored_(existing, key)) continue;
+            if (item.rowOnly) {
+              var row = item.fields || {};
+              row.extract_version = EXTRACT_VERSION;
+              row.mailbox = mailbox;
+              appendInvoiceRows([row]);
+              existing.push(row);
+              written++;
+              continue;
+            }
+            try {
+              var stored = storeClientPlan_(item, plan.month, settings, existing, folder, source, mailbox);
+            } catch (error) {
+              // Drive's OCR quota: end the batch here and continue later. The
+              // file is not finished, so its message runs again.
+              if (!isDriveRateLimit_(error)) throw error;
+              rateLimited = String(error && error.message ? error.message : error).slice(0, 200);
+              all = false;
+              stop = true;
+              break;
+            }
+            files++;
+            folder = stored.folder;
+            var storedRows = stored.rows || [stored.row];
+            for (var s = 0; s < storedRows.length; s++) existing.push(storedRows[s]);
+            written += storedRows.length;
+          }
+          if (all) kind = 'w';
+        }
+      }
+      if (!kind) continue;
+      done[kind][pending[i].id] = true;
+      delete done.s[pending[i].id];
+      finishedCount++;
+      if (message && message.threadId) touched[message.threadId] = true;
+      // Saved as it goes: a run Apps Script stops does not lose what it finished.
+      unsaved++;
+      if (kind === 'w' || unsaved >= 10) {
+        writeCollectDone_(done);
+        unsaved = 0;
+      }
     }
-    finished.push(item);
+  } finally {
+    setDriveRetryWaits_(waitsBefore);
+    if (unsaved) writeCollectDone_(done);
   }
-  var threadIds = clientThreadsToLabel(plans, finished);
+  var storedIds = storedMessageIds_(existing);
+  var threadIds = threadsDoneToLabel(partitioned.kept, done, storedIds, touched, source.processed_label);
   if (threadIds.length) labelClientThreads(threadIds, source.processed_label || 'invoices/processed');
+  var skipped = partitioned.skipped;
+  var nothing = 0;
+  for (var k = 0; k < partitioned.kept.length; k++) if (done.n[partitioned.kept[k].id]) nothing++;
+  if (nothing) skipped['no invoice attachment or body'] = nothing;
   return {
     month: plan.month,
-    messages: processed,
+    messages: read,
     rows: written,
     files: files,
     rateLimited: rateLimited,
     queryLogs: searched.queryLogs,
     scanned: searched.messages.length,
-    coverage: coverage,
-    remaining: remainingMessageCount(plans, finished)
+    coverage: formatRunCoverage(searched.queryCounts, skipped, searched.messages.length),
+    remaining: pending.length - finishedCount
   };
 }
 
@@ -328,26 +546,107 @@ var OCR_WAIT_MS = 10 * 60 * 1000;
 /** Batches in a row that may stop on the OCR quota before the run fails (about an hour). */
 var OCR_WAIT_LIMIT = 6;
 var MONTHLY_PROGRESS_PROPERTY = 'MONTHLY_PROGRESS';
+/**
+ * Scheduled when a batch starts. Apps Script stops a run at 6 minutes with no
+ * error and no `finally`; this trigger then starts the next batch anyway. A
+ * batch that ends normally replaces it.
+ */
+var SAFETY_CONTINUE_MS = 10 * 60 * 1000;
+/** Batches in a row that started and never ended before the run fails. */
+var UNFINISHED_LIMIT = 3;
+/** A RunLog row still `running` after this long was stopped by Apps Script. */
+var KILLED_AFTER_MS = 7 * 60 * 1000;
+
+/**
+ * Progress to save when a batch starts. Keeps the last finished batch's
+ * remaining, version and OCR waits for this month, and counts batches that
+ * started without ending. Another month starts fresh.
+ * @return {{progress: Object, error: string}}
+ */
+function startBatchProgress(previous, month, version) {
+  var progress = { month: month, remaining: 1e9, version: String(version == null ? '' : version) }; // JSON keeps no Infinity
+  if (previous && previous.month === month) {
+    progress = {};
+    var keys = Object.keys(previous);
+    for (var i = 0; i < keys.length; i++) progress[keys[i]] = previous[keys[i]];
+  }
+  var unfinished = Number(progress.unfinished) || 0;
+  if (unfinished >= UNFINISHED_LIMIT) {
+    return {
+      progress: progress,
+      error:
+        'Apps Script stopped ' + unfinished + ' batches in a row at its 6-minute limit for ' + month +
+        '. Lower batch_size in Settings, or check the newest message left, and run the month again.'
+    };
+  }
+  progress.unfinished = unfinished + 1;
+  return { progress: progress, error: '' };
+}
+
+/**
+ * RunLog rows (1-based, data rows from 2) still `running` long after they
+ * started: Apps Script stopped them. `values` is the sheet's rows with header.
+ */
+function killedRunLogRows(values, nowMs, skipRow) {
+  var out = [];
+  var grid = values || [];
+  for (var r = 1; r < grid.length; r++) {
+    if (r + 1 === skipRow) continue;
+    if (String(grid[r][7] || '') !== 'running') continue;
+    var started = grid[r][0] instanceof Date ? grid[r][0].getTime() : Date.parse(grid[r][0]);
+    if (isFinite(started) && nowMs - started >= KILLED_AFTER_MS) out.push(r + 1);
+  }
+  return out;
+}
+
+function markKilledRunLogRows_(skipRow) {
+  var sheet = runLogSheet_();
+  var last = sheet.getLastRow();
+  if (last < 2) return 0;
+  var first = Math.max(2, last - 49);
+  var values = [RUN_LOG_HEADERS].concat(sheet.getRange(first, 1, last - first + 1, RUN_LOG_HEADERS.length).getValues());
+  var rows = killedRunLogRows(values, Date.now(), skipRow - first + 2);
+  for (var i = 0; i < rows.length; i++) {
+    var sheetRow = rows[i] - 2 + first;
+    sheet.getRange(sheetRow, 7).setValue('stopped by the Apps Script 6-minute limit; the next batch continued');
+    sheet.getRange(sheetRow, 8).setValue('killed');
+  }
+  return rows.length;
+}
 
 /**
  * complete: nothing is left, publish the month.
  * partial: messages are left and this run moved forward, so continue.
  * ocr_wait: the batch stopped on Drive's OCR quota; continue after OCR_WAIT_MS.
  * ocr_limit: the quota stopped OCR_WAIT_LIMIT batches in a row.
- * stuck: messages are left and the count did not drop since the last
- * partial run of the same month.
- * @param {{messages?: number, remaining?: number, rateLimited?: string}} collected
- * @param {{month: string, remaining: number, ocrWaits?: number}|null} previous
+ * stuck: messages are left, the batch saved no file or row, and the count
+ * did not drop since the last partial run of the same month and the same
+ * EXTRACT_VERSION. After the
+ * version changes, saved messages come back as stale, so the count is not
+ * compared with progress saved under another version, or with none.
+ * @param {{messages?: number, remaining?: number, files?: number, rows?: number, rateLimited?: string}} collected
+ * @param {{month: string, remaining: number, version?: string, ocrWaits?: number}|null} previous
  * @param {string} month
+ * @param {string=} version EXTRACT_VERSION of this run
  * @return {string}
  */
-function monthlyRunState(collected, previous, month) {
+function monthlyRunState(collected, previous, month, version) {
   var remaining = Number(collected && collected.remaining) || 0;
   if (remaining <= 0) return 'complete';
   if (collected.rateLimited) return ocrWaitsBefore(previous, month) >= OCR_WAIT_LIMIT ? 'ocr_limit' : 'ocr_wait';
   if (!(Number(collected.messages) > 0)) return 'stuck';
-  if (previous && previous.month === month && remaining >= Number(previous.remaining)) return 'stuck';
+  // A batch that saved files or rows moved forward, even when one long
+  // message is still not finished.
+  var saved = Number(collected.files) > 0 || Number(collected.rows) > 0;
+  if (!saved && sameProgressVersion(previous, month, version) && remaining >= Number(previous.remaining)) return 'stuck';
   return 'partial';
+}
+
+/** `previous` was saved for `month` by a run with the same EXTRACT_VERSION. */
+function sameProgressVersion(previous, month, version) {
+  if (!previous || previous.month !== month) return false;
+  var saved = previous.version == null ? '' : String(previous.version);
+  return saved !== '' && saved === String(version == null ? '' : version);
 }
 
 /** Batches of `month` in a row that stopped on the OCR quota. */
@@ -406,20 +705,31 @@ function continueMonthlyJob() {
  * @return {Object}
  */
 function runMonthlyJob(month) {
+  // The time budget counts the wait for the lock too.
+  var startedMs = Date.now();
   // A time trigger passes an event object, not a month.
   var wanted = typeof month === 'string' && /^\d{4}-\d{2}$/.test(month) ? month : '';
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30 * 1000)) {
     // Another person's batch is running. Try again later instead of losing this run.
-    if (wanted) writeMonthlyProgress_({ month: wanted, remaining: 1e9 }); // JSON keeps no Infinity
+    if (wanted) queueMonthProgress_(wanted);
     scheduleContinueRun_();
     return { busy: true };
   }
   try {
-    return runMonthlyJobLocked_(wanted);
+    return runMonthlyJobLocked_(wanted, startedMs);
   } finally {
     lock.releaseLock();
   }
+}
+
+/** Remembers `month` for continueMonthlyJob, keeping its progress if it is the same month. */
+function queueMonthProgress_(month) {
+  var previous = readMonthlyProgress_();
+  if (previous && previous.month === month) return previous;
+  var progress = { month: month, remaining: 1e9, version: EXTRACT_VERSION }; // JSON keeps no Infinity
+  writeMonthlyProgress_(progress);
+  return progress;
 }
 
 function newRunLogEntry_(config, mailbox) {
@@ -454,7 +764,8 @@ function failRunLog_(logRow, entry, error) {
  * Collects the runner's own mailbox, then makes the runner's pack: their
  * rows plus the rows of their extra mailboxes that are already collected.
  */
-function runMonthlyJobLocked_(monthOverride) {
+function runMonthlyJobLocked_(monthOverride, startedAt) {
+  var startedMs = Number(startedAt) || Date.now();
   var config = null;
   var month = monthOverride || '';
   var me = '';
@@ -468,13 +779,24 @@ function runMonthlyJobLocked_(monthOverride) {
     config.month = month;
     entry = newRunLogEntry_(config, me);
     logRow = beginRunLog_(entry);
+    try {
+      markKilledRunLogRows_(logRow);
+    } catch (ignore) {
+      // Only a label on old rows; never a reason to stop the batch.
+    }
+    var previous = readMonthlyProgress_();
+    var start = startBatchProgress(previous, month, EXTRACT_VERSION);
+    if (start.error) throw new Error(start.error);
+    // Before any work: if Apps Script stops this run, the chain still goes on.
+    writeMonthlyProgress_(start.progress);
+    scheduleContinueRun_(SAFETY_CONTINUE_MS);
     var collected = collectClientMonth(config, {
-      messageLimit: normalizeBatchSize(config.batch_size, 20)
+      messageLimit: normalizeBatchSize(config.batch_size, 20),
+      startedAt: startedMs
     });
     entry.messages = collected.messages || 0;
     entry.coverage = collected.coverage || '';
-    var previous = readMonthlyProgress_();
-    var state = monthlyRunState(collected, previous, month);
+    var state = monthlyRunState(collected, previous, month, EXTRACT_VERSION);
     if (state === 'stuck') {
       throw new Error('no progress: ' + collected.remaining + ' messages are still left for ' + month);
     }
@@ -486,7 +808,7 @@ function runMonthlyJobLocked_(monthOverride) {
     }
     if (state === 'partial' || state === 'ocr_wait') {
       var ocrWait = state === 'ocr_wait';
-      var progress = { month: month, remaining: collected.remaining };
+      var progress = { month: month, remaining: collected.remaining, version: EXTRACT_VERSION };
       if (ocrWait) progress.ocrWaits = ocrWaitsBefore(previous, month) + 1;
       writeMonthlyProgress_(progress);
       scheduleContinueRun_(ocrWait ? OCR_WAIT_MS : CONTINUE_DELAY_MS);
@@ -503,12 +825,30 @@ function runMonthlyJobLocked_(monthOverride) {
       writeLastRun_(last);
       return { month: month, partial: true, messages: entry.messages, remaining: collected.remaining, ocrWait: ocrWait };
     }
-    writeMonthlyProgress_(null);
+    if (collected.messages > 0) {
+      // Collection is done, but this run already worked: the summary, merged
+      // PDF and draft get a run of their own, with the whole time limit.
+      // remaining is not 0: a message that arrives meanwhile must not look like no progress.
+      writeMonthlyProgress_({ month: month, remaining: 1e9, version: EXTRACT_VERSION, pack: true });
+      scheduleContinueRun_(CONTINUE_DELAY_MS);
+      entry.finishedAt = new Date();
+      entry.status = 'partial';
+      entry.rows = collected.rows || 0;
+      entry.files = collected.files || 0;
+      entry.coverage += '; all messages collected, the pack is made in the next run in 1 minute';
+      updateRunLog_(logRow, entry);
+      writeLastRun_({ status: 'partial', month: month, mailbox: me, remaining: 0, note: 'all messages collected, making the pack next' });
+      return { month: month, partial: true, messages: entry.messages, remaining: 0, ocrWait: false };
+    }
     var states = markMailboxCollected_(month, me, collected.scanned || 0);
     var mailboxes = packMailboxes(me, config);
     var missing = missingMailboxes(mailboxes.slice(1), states, month);
     if (missing.length) entry.coverage += '; not collected by their owners yet: ' + missing.join(', ');
     var result = publishMonth_(config, month, { scanned: collected.scanned || 0 }, mailboxes);
+    // Only now: a pack run that Apps Script stops is tried again by the safety
+    // trigger; once the pack is made, the chain ends (and the report is not sent twice).
+    writeMonthlyProgress_(null);
+    removeContinueTriggers_();
     var reportNote = sendRunReport_(me, config, month, collected.scanned || 0, mailboxes, missing, result);
     if (reportNote) entry.coverage += '; ' + reportNote;
     delete result.packRows;
@@ -541,6 +881,10 @@ function runMonthlyJobLocked_(monthOverride) {
         mailbox: me,
         error: String(error && error.message ? error.message : error).slice(0, 300)
       });
+    } catch (ignore) {}
+    try {
+      // The safety trigger of this batch must not start the failed month again.
+      removeContinueTriggers_();
     } catch (ignore) {}
     // The failure note goes to the person whose run failed.
     sendOwnerError_(error, month, me || config.owner_email);
@@ -679,6 +1023,18 @@ if (typeof module !== 'undefined') {
     splitStoredPlans: splitStoredPlans,
     remainingMessageCount: remainingMessageCount,
     monthlyRunState: monthlyRunState,
+    sameProgressVersion: sameProgressVersion,
+    startBatchProgress: startBatchProgress,
+    killedRunLogRows: killedRunLogRows,
+    UNFINISHED_LIMIT: UNFINISHED_LIMIT,
+    SAFETY_CONTINUE_MS: SAFETY_CONTINUE_MS,
+    collectDoneState: collectDoneState,
+    encodeCollectDone: encodeCollectDone,
+    decodeCollectDone: decodeCollectDone,
+    messageDone: messageDone,
+    pendingCollectMessages: pendingCollectMessages,
+    threadsDoneToLabel: threadsDoneToLabel,
+    collectClientMonth: collectClientMonth,
     ocrWaitsBefore: ocrWaitsBefore,
     OCR_WAIT_LIMIT: OCR_WAIT_LIMIT,
     OCR_WAIT_MS: OCR_WAIT_MS,

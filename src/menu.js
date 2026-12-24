@@ -481,6 +481,7 @@ function resetMonth() {
   }
   var unlabeled = clearMonthLabels_(config, month);
   var rows = deleteMonthInvoiceRows_(month);
+  clearCollectDone_();
   writeSearchQueriesDefault_();
   Logger.log('resetMonth %s labels=%s rows=%s', month, unlabeled, rows);
   return { cancelled: false, month: month, unlabeled: unlabeled, rows: rows };

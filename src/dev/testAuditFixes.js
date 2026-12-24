@@ -39,7 +39,12 @@ function testAuditFixes() {
     auditCheck_(
       results,
       'stuck state',
-      monthlyRunState({ messages: 1, remaining: 1 }, { month: '2026-11', remaining: 1 }, '2026-11') === 'stuck'
+      monthlyRunState(
+        { messages: 1, remaining: 1 },
+        { month: '2026-11', remaining: 1, version: EXTRACT_VERSION },
+        '2026-11',
+        EXTRACT_VERSION
+      ) === 'stuck'
     );
 
     Logger.log('testAuditFixes step 2: 7.1 continuation trigger and progress property');

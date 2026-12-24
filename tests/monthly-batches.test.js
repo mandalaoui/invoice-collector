@@ -44,7 +44,7 @@ test('the month is published only when nothing is left, and a run that does not 
     'partial'
   );
   assert.equal(
-    main.monthlyRunState({ messages: 20, remaining: 30 }, { month: '2026-11', remaining: 30 }, '2026-11'),
+    main.monthlyRunState({ messages: 20, remaining: 30 }, { month: '2026-11', remaining: 30, version: '11' }, '2026-11', '11'),
     'stuck'
   );
   assert.equal(
@@ -52,6 +52,40 @@ test('the month is published only when nothing is left, and a run that does not 
     'partial'
   );
   assert.equal(main.monthlyRunState({ messages: 0, remaining: 3 }, null, '2026-11'), 'stuck');
+});
+
+test('a new EXTRACT_VERSION brings saved messages back, so the count is compared only within one version', () => {
+  // Elad: 39 left on 20/12 under version 7; on 23/12 version 11 did 20 and 39 were left again.
+  const batch = { messages: 20, remaining: 39 };
+  assert.equal(main.monthlyRunState(batch, { month: '2026-11', remaining: 39, version: '7' }, '2026-11', '11'), 'partial');
+  assert.equal(main.monthlyRunState(batch, { month: '2026-11', remaining: 39, version: '11' }, '2026-11', '11'), 'stuck');
+  assert.equal(main.monthlyRunState(batch, { month: '2026-11', remaining: 39 }, '2026-11', '11'), 'partial');
+  assert.equal(main.monthlyRunState(batch, { month: '2026-11', remaining: 39, version: '' }, '2026-11', '11'), 'partial');
+  assert.equal(main.monthlyRunState(batch, { month: '2026-11', remaining: 50, version: '11' }, '2026-11', '11'), 'partial');
+  assert.equal(main.monthlyRunState(batch, { month: '2026-10', remaining: 39, version: '11' }, '2026-11', '11'), 'partial');
+  // A batch that moved nothing is still stuck, whatever the version.
+  assert.equal(main.monthlyRunState({ messages: 0, remaining: 39 }, { month: '2026-11', remaining: 39, version: '7' }, '2026-11', '11'), 'stuck');
+  // Numbers and strings name the same version.
+  assert.equal(main.sameProgressVersion({ month: '2026-11', version: 11 }, '2026-11', '11'), true);
+  assert.equal(main.sameProgressVersion({ month: '2026-11', version: '7' }, '2026-11', '11'), false);
+  assert.equal(main.sameProgressVersion(null, '2026-11', '11'), false);
+});
+
+test('every write of MONTHLY_PROGRESS saves EXTRACT_VERSION, and the run compares with it', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  // Every call clears it (null), writes an object literal with the version,
+  // or passes a variable built with the version (or kept from saved progress).
+  const calls = source.match(/writeMonthlyProgress_\([^)]*\)/g) || [];
+  const literals = calls.filter((c) => c.indexOf('{') >= 0);
+  assert.ok(literals.length >= 1, calls.join('\n'));
+  for (const call of literals) assert.match(call, /version: EXTRACT_VERSION/, call);
+  const others = calls.filter((c) => c.indexOf('{') < 0).map((c) => c.slice(c.indexOf('(') + 1, -1));
+  assert.deepEqual([...new Set(others)].sort(), ['null', 'progress', 'start.progress']);
+  // startBatchProgress gets EXTRACT_VERSION as `version`.
+  for (const built of source.match(/var progress = \{[^}]*\}/g)) assert.match(built, /version: (EXTRACT_VERSION|String\(version)/, built);
+  assert.match(source, /startBatchProgress\(previous, month, EXTRACT_VERSION\)/);
+  assert.match(source, /var progress = \{ month: month, remaining: 1e9, version: String\(version == null \? '' : version\) \}/);
+  assert.match(source, /monthlyRunState\(collected, previous, month, EXTRACT_VERSION\)/);
 });
 
 test('a partial run schedules the next batch before any summary, PDF, or draft', () => {
@@ -63,5 +97,5 @@ test('a partial run schedules the next batch before any summary, PDF, or draft',
   assert.ok(body.slice(partial, publish).indexOf('scheduleContinueRun_(') > 0);
   assert.ok(body.slice(partial, publish).indexOf('return ') > 0);
   assert.ok(source.indexOf('LockService.getScriptLock()') > 0);
-  assert.match(source, /if \(processed > 0 && runShouldStop\(/);
+  assert.match(source, /if \(read > 0 && runShouldStop\(startedAt, Date\.now\(\), budgetMs/);
 });
