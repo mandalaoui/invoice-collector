@@ -722,9 +722,44 @@ function pdfType_(dict, name) {
   return new RegExp('/Type\\s*/' + name + '(?![A-Za-z])').test(dict || '');
 }
 
-function mediaBoxText_(dict) {
-  var match = String(dict || '').match(/\/MediaBox\s*\[([^\]]+)\]/);
-  return match ? match[1].trim() : '';
+/** A4 in points: the page size when a PDF gives none (readers assume one too). */
+var A4_PAGE_BOX = '0 0 595.28 841.89';
+
+/**
+ * The four numbers of a page box (`key` is MediaBox or CropBox), written in
+ * the dict as an array or as a reference to an array object. '' when it is
+ * missing or is not four numbers.
+ * @param {Object<number, string>} objects
+ * @param {string} dict
+ * @param {string} key
+ * @return {string}
+ */
+function pdfBoxText_(objects, dict, key) {
+  var found = String(dict || '').match(new RegExp('/' + key + '(?![A-Za-z])\\s*(\\[[^\\]]*\\]|(\\d+)\\s+\\d+\\s+R)'));
+  if (!found) return '';
+  var array = found[2] ? String((objects || {})[Number(found[2])] || '').trim() : found[1];
+  var inner = array.match(/^\[([^\]]*)\]/);
+  if (!inner) return '';
+  var parts = inner[1].trim().split(/\s+/);
+  if (parts.length !== 4) return '';
+  for (var i = 0; i < 4; i++) {
+    if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(parts[i])) return '';
+  }
+  return parts.join(' ');
+}
+
+/**
+ * The box a page is shown with, and where it came from: page (its own
+ * array), page-ref (its own, by reference), parent (inherited), crop (no
+ * MediaBox anywhere, the CropBox), default (no box at all: A4).
+ */
+function pageBoxEntry_(id, objects, dict, inherited) {
+  var own = pdfBoxText_(objects, dict, 'MediaBox');
+  if (own) return { id: id, mediaBox: own, boxFrom: /\/MediaBox\s*\[/.test(dict) ? 'page' : 'page-ref' };
+  if (inherited.media) return { id: id, mediaBox: inherited.media, boxFrom: 'parent' };
+  var crop = pdfBoxText_(objects, dict, 'CropBox') || inherited.crop;
+  if (crop) return { id: id, mediaBox: crop, boxFrom: 'crop' };
+  return { id: id, mediaBox: A4_PAGE_BOX, boxFrom: 'default' };
 }
 
 function refsInArray_(dict, key) {
@@ -1221,13 +1256,17 @@ function collectPdfPages_(objects, pagesId, inheritedBox, found, pageTreeIds) {
   pageTreeIds[pagesId] = true;
   var dict = dictHead_(objects[pagesId]);
   if (!pdfType_(dict, 'Pages')) throw new Error('pdf page tree is missing');
-  var box = mediaBoxText_(dict) || inheritedBox;
+  var from = inheritedBox && typeof inheritedBox === 'object' ? inheritedBox : { media: String(inheritedBox || ''), crop: '' };
+  var box = {
+    media: pdfBoxText_(objects, dict, 'MediaBox') || from.media,
+    crop: pdfBoxText_(objects, dict, 'CropBox') || from.crop
+  };
   var kids = refsInArray_(dict, 'Kids');
   for (var i = 0; i < kids.length; i++) {
     var child = objects[kids[i]];
     if (!child) throw new Error('pdf page ' + kids[i] + ' is missing');
     var childDict = dictHead_(child);
-    if (pdfType_(childDict, 'Page')) found.push({ id: kids[i], mediaBox: mediaBoxText_(childDict) || box });
+    if (pdfType_(childDict, 'Page')) found.push(pageBoxEntry_(kids[i], objects, childDict, box));
     else if (pdfType_(childDict, 'Pages')) collectPdfPages_(objects, kids[i], box, found, pageTreeIds);
     else throw new Error('pdf page tree has an unexpected node');
   }
@@ -1267,9 +1306,14 @@ function catalogPagesId_(parsed) {
   throw new Error('pdf catalog is missing');
 }
 
+/**
+ * A page that has a MediaBox of its own, as an array or a reference, keeps
+ * it (a reference is copied with the page). Otherwise the box it inherited,
+ * its CropBox or A4 is written on the page of the merged copy.
+ */
 function ensureMediaBox_(body, box) {
+  if (/\/MediaBox(?![A-Za-z])/.test(dictHead_(body))) return body;
   if (!box) throw new Error('pdf page has no media box');
-  if (/\/MediaBox\s*\[/.test(dictHead_(body))) return body;
   return body.replace('<<', '<< /MediaBox [' + box + ']');
 }
 
@@ -1367,12 +1411,67 @@ function mergePdfBytes(pdfList, names) {
 }
 
 function pdfPageCount(bytes) {
+  return pdfPageBoxes(bytes).length;
+}
+
+/**
+ * Each page's box and where it came from (see pageBoxEntry_).
+ * @param {Array<number>|Buffer} bytes
+ * @return {Array<{id: number, mediaBox: string, boxFrom: string}>}
+ */
+function pdfPageBoxes(bytes) {
   var parsed = parsePdf_(bytes);
-  var root = parsed.objects[parsed.root];
-  var tree = refsInArray_(dictHead_(root), 'Pages');
   var found = [];
-  collectPdfPages_(parsed.objects, tree[0], '', found, {});
-  return found.length;
+  collectPdfPages_(parsed.objects, catalogPagesId_(parsed), '', found, {});
+  return found;
+}
+
+/**
+ * Pack notes for files whose pages had no size at all and are shown as A4
+ * in the merged PDF. files: {id, name, pages, defaultBoxPages} in merge order.
+ * @return {Array<{id: string, name: string, note: string}>}
+ */
+function pageSizeNotes(files) {
+  var start = 1;
+  var notes = [];
+  var list = files || [];
+  for (var i = 0; i < list.length; i++) {
+    var pages = Number(list[i].pages) || 0;
+    var missing = Number(list[i].defaultBoxPages) || 0;
+    if (missing > 0 && pages > 0) {
+      var range = pages > 1 ? 'pages ' + start + '-' + (start + pages - 1) : 'page ' + start;
+      notes.push({
+        id: list[i].id || '',
+        name: list[i].name || '',
+        note:
+          'File ' + list[i].name + ' gives no page size; the merged PDF shows it as A4 (' + range +
+          '). Check it against the original.'
+      });
+    }
+    start += pages > 0 ? pages : 0;
+  }
+  return notes;
+}
+
+/** Joins two note lists; two notes on one file become one line. */
+function joinNotices(first, second) {
+  var out = [];
+  var byId = {};
+  var lists = [first || [], second || []];
+  for (var l = 0; l < lists.length; l++) {
+    for (var i = 0; i < lists[l].length; i++) {
+      var item = lists[l][i];
+      var key = item && item.id ? String(item.id) : '';
+      if (key && byId[key]) {
+        byId[key].note += ' ' + item.note;
+        continue;
+      }
+      var copy = { id: item.id || '', name: item.name || '', note: item.note };
+      if (key) byId[key] = copy;
+      out.push(copy);
+    }
+  }
+  return out;
 }
 
 function jpegSize_(bytes) {
@@ -1545,7 +1644,10 @@ function createMergedInvoicePdf(rows, month, options) {
       try {
         var ready = bytesReadyForMerge_(bytesForMergeCopy_(copy), original.getName());
         pdfs.push(ready);
-        var count = pdfPageCount(ready);
+        var boxes = pdfPageBoxes(ready);
+        var count = boxes.length;
+        var defaultBoxPages = 0;
+        for (var b = 0; b < boxes.length; b++) if (boxes[b].boxFrom === 'default') defaultBoxPages++;
         var texts = [];
         try {
           texts = extractPdfPageTexts(ready);
@@ -1556,6 +1658,7 @@ function createMergedInvoicePdf(rows, month, options) {
           id: original.getId(),
           name: original.getName(),
           pages: count,
+          defaultBoxPages: defaultBoxPages,
           keepLocal: texts.length === count ? keywordPages(texts, getConfig()) : null
         });
       } catch (error) {
@@ -1583,7 +1686,7 @@ function createMergedInvoicePdf(rows, month, options) {
       pages: pdfPageCount(merged),
       name: name,
       originals: before,
-      notices: multipageNotes(spans)
+      notices: joinNotices(multipageNotes(spans), pageSizeNotes(spans))
     };
   } finally {
     for (var c = 0; c < copies.length; c++) {
@@ -1705,6 +1808,10 @@ if (typeof module !== 'undefined') {
     mergePdfBytes: mergePdfBytes,
     jpegToPdfBytes: jpegToPdfBytes,
     pdfPageCount: pdfPageCount,
+    pdfPageBoxes: pdfPageBoxes,
+    pageSizeNotes: pageSizeNotes,
+    joinNotices: joinNotices,
+    A4_PAGE_BOX: A4_PAGE_BOX,
     inflateZlib_: inflateZlib_,
     pngUnpredict_: pngUnpredict_
   };

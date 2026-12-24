@@ -88,7 +88,7 @@ var FIX_HINTS = [
   },
   {
     id: 'pdf-file',
-    test: /pdf could not be normalized|pdf xref|pdf .*(ended|missing|not found)|not a pdf|encrypted/i,
+    test: /pdf could not be normalized|pdf xref|pdf .*(ended|missing|not found)|not a pdf|encrypted|no media box|pdf page tree/i,
     text: 'the file named before the colon could not be merged (damaged or protected PDF): open it in Drive and tell Omer its name'
   },
   {
