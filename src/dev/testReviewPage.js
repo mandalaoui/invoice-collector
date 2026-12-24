@@ -39,7 +39,7 @@ function testReviewPage() {
     var others = cards.filter(function (c) { return !c.editable; }).length;
     for (var i = 0; i < cards.length; i++) {
       Logger.log('testReviewPage card %s: %s, %s, %s%s', i + 1, cards[i].vendor || '—', cards[i].decision,
-        cards[i].fileId ? 'preview' : 'no preview', cards[i].editable ? '' : ', of ' + cards[i].mailbox);
+        cards[i].fileId ? 'preview' : cards[i].mailLink ? 'no file, mail link' : 'no preview', cards[i].editable ? '' : ', of ' + cards[i].mailbox);
     }
     Logger.log('testReviewPage %s %s: %s cards, %s wait for my decision, %s belong to other mailboxes', me, month, cards.length, waiting, others);
     var html = reviewPageHtml({ email: me, month: month, items: cards });

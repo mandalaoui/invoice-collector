@@ -375,7 +375,13 @@ function runReportReason_(notes) {
   return text
     .split(/;\s*/)
     .map(function (part) {
-      return RUN_REPORT_REASONS_[part.trim()] || part.trim();
+      var item = part.trim();
+      var behind = item.match(/^invoice behind link:\s*(.*)$/i);
+      if (behind) {
+        // drive.js could not save the file behind a link in the mail (a login page, or not a PDF).
+        return 'החשבונית מאחורי קישור שלא נשמר: ' + behind[1].replace(/\(fetch failed:/i, '(ההורדה נכשלה:');
+      }
+      return RUN_REPORT_REASONS_[item] || item;
     })
     .filter(Boolean)
     .join('; ');

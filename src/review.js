@@ -61,6 +61,8 @@ function reviewPageItems(rows, me) {
     if (!waiting && !decided) continue;
     var box = String(row.mailbox || '').trim().toLowerCase();
     var view = reviewItemView(row);
+    var mine = !box || box === owner;
+    var message = messageIdFromSource(row.source);
     items.push({
       source: String(row.source || ''),
       vendor: view.vendor,
@@ -69,9 +71,11 @@ function reviewPageItems(rows, me) {
       reason: view.reason,
       link: view.link,
       fileId: driveIdFromLink(view.link) || '',
+      // The mail itself, in the runner's own Gmail: what came when no file was saved.
+      mailLink: mine && message && owner ? 'https://mail.google.com/mail/u/' + encodeURIComponent(owner) + '/#all/' + encodeURIComponent(message) : '',
       decision: reviewDecisionOf_(status),
       mailbox: box,
-      editable: !box || box === owner
+      editable: mine
     });
   }
   return items;
@@ -193,11 +197,13 @@ function reviewPageScript_() {
     'function card(item){var c=el("div",{"class":"card"});c.id="c_"+item.source;',
     ' var pv=el("div",{"class":"preview"});',
     ' if(item.fileId){pv.appendChild(el("iframe",{src:"https://drive.google.com/file/d/"+encodeURIComponent(item.fileId)+"/preview",loading:"lazy"}));}',
-    ' else pv.appendChild(el("p",{style:"padding:16px"},"אין תצוגה מקדימה לקובץ הזה."));',
+    ' else{var np=el("p",{style:"padding:16px"},item.mailLink?"לא נשמר קובץ מהמייל הזה. אפשר לפתוח את המייל עצמו ולהחליט לפיו: ":"אין תצוגה מקדימה לקובץ הזה.");',
+    '  if(item.mailLink)np.appendChild(el("a",{href:item.mailLink,target:"_blank",rel:"noopener"},"פתיחת המייל ב-Gmail"));pv.appendChild(np);}',
     ' c.appendChild(pv);var f=el("div",{"class":"facts"});var dl=el("dl");',
     ' [["ספק",item.vendor],["תאריך",item.date],["סכום",item.total]].forEach(function(p){dl.appendChild(el("dt",{},p[0]));dl.appendChild(el("dd",{},p[1]||"—"));});',
     ' f.appendChild(dl);if(item.reason)f.appendChild(el("p",{"class":"reason"},"למה לבדיקה: "+item.reason));',
-    ' if(item.link){f.appendChild(el("a",{href:item.link,target:"_blank",rel:"noopener","class":"open"},"פתיחת הקובץ בלשונית חדשה"));}',
+    ' if(item.link){f.appendChild(el("a",{href:item.link,target:"_blank",rel:"noopener","class":"open"},"פתיחת הקובץ בלשונית חדשה"));f.appendChild(el("br"));}',
+    ' if(item.mailLink){f.appendChild(el("a",{href:item.mailLink,target:"_blank",rel:"noopener","class":"open"},"פתיחת המייל ב-Gmail"));}',
     ' var btns=el("div");btns.style.marginTop="12px";',
     ' if(item.editable){["invoice","not_invoice","review"].forEach(function(d){var b=el("button",{"class":d},LABELS[d]);b.dataset.d=d;b.onclick=function(){decide(item,d,c);};btns.appendChild(b);});}',
     ' else btns.appendChild(el("p",{},"הקובץ של "+item.mailbox+": הוא מחליט עליו."));',
