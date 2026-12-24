@@ -166,14 +166,27 @@ function formatGmailQueryLog(query, count) {
   return 'gmail query=' + String(query == null ? '' : query) + ' count=' + String(hits);
 }
 
-var CLIENT_SEARCH_PAGE = 50;
-var CLIENT_SEARCH_MAX_THREADS = 500;
+var CLIENT_SEARCH_PAGE = 100;
+/**
+ * A query reads its threads to the end, up to this many. Processed threads
+ * are left out by the query itself, so this counts threads still to handle.
+ * A query that reaches it is named in RunLog.
+ */
+var CLIENT_SEARCH_MAX_THREADS = 2000;
+/** Threads whose messages one getMessagesForThreads call reads. */
+var CLIENT_THREAD_CHUNK = 100;
 
+/** @return {{threads: Array<GmailThread>, capped: boolean}} */
 function searchClientThreads_(query) {
   var threads = [];
   var seen = {};
   var start = 0;
-  while (start < CLIENT_SEARCH_MAX_THREADS) {
+  var capped = false;
+  while (true) {
+    if (start >= CLIENT_SEARCH_MAX_THREADS) {
+      capped = true;
+      break;
+    }
     var batch = GmailApp.search(query, start, CLIENT_SEARCH_PAGE);
     for (var i = 0; i < batch.length; i++) {
       var id = batch[i].getId();
@@ -184,7 +197,22 @@ function searchClientThreads_(query) {
     if (batch.length < CLIENT_SEARCH_PAGE) break;
     start += CLIENT_SEARCH_PAGE;
   }
-  return threads;
+  return { threads: threads, capped: capped };
+}
+
+/** The month's threads that carry the processed label, as one Gmail search. */
+function processedLabelQuery(processedLabel, month) {
+  var name = labelSearchName(processedLabel || 'invoices/processed');
+  if (!name) return '';
+  var term = /^[A-Za-z0-9_-]+$/.test(name) ? 'label:' + name : 'label:"' + name + '"';
+  return term + ' ' + monthWindowTerm_(month);
+}
+
+/** RunLog note for queries that stopped at CLIENT_SEARCH_MAX_THREADS. */
+function cappedQueriesNote(capped) {
+  var list = capped || [];
+  if (!list.length) return '';
+  return 'query ' + list.join(', ') + ' stopped at ' + CLIENT_SEARCH_MAX_THREADS + ' threads, some mail may be missed';
 }
 
 function clientAttachmentList_(message) {
@@ -307,57 +335,79 @@ function gmailFailureIsPassing(error) {
 }
 
 /**
- * The month's candidates, light: id, thread, date and the thread's labels
- * only. No body, attachment or link is read here; the batch reads those for
- * each message it works on (readClientMessage_), inside its time budget.
- * Each thread is read once, even when several queries find it.
+ * The month's candidates, light: id, thread, date and whether the thread
+ * carries the processed label. No body, attachment or link is read here; the
+ * batch reads those for each message it works on (readClientMessage_),
+ * inside its time budget. Each thread is read once, even when several
+ * queries find it, and messages are read for many threads per Gmail call.
  * Settings queries only. No fixture subject list and no from:me requirement.
  * Logs each final query and the number of threads it returned.
  * @param {string[]} queries
  * @param {string} timeZone
- * @return {{messages: Array<Object>, queryLogs: string[], queryCounts: number[]}}
+ * @param {{processedLabel?: string, month?: string}=} options the processed
+ *   label is found with one search of the month (labelNames then holds it)
+ * @return {{messages: Array<Object>, queryLogs: string[], queryCounts: number[], capped: number[]}}
  */
-function readClientMessages(queries, timeZone) {
+function readClientMessages(queries, timeZone, options) {
   var list = queries || [];
   var zone = timeZone || 'Asia/Jerusalem';
+  var source = options || {};
   var queryLogs = [];
   var queryCounts = [];
+  var capped = [];
   var found = [];
-  var rowsByThread = {};
   if (!list.length) {
     var emptyLine = 'gmail queries=0 count=0';
     queryLogs.push(emptyLine);
     if (typeof Logger !== 'undefined' && Logger.log) Logger.log(emptyLine);
-    return { messages: found, queryLogs: queryLogs, queryCounts: queryCounts };
+    return { messages: found, queryLogs: queryLogs, queryCounts: queryCounts, capped: capped };
   }
+  var perQuery = [];
+  var threadsById = {};
+  var order = [];
   for (var q = 0; q < list.length; q++) {
-    var threads = searchClientThreads_(list[q]);
-    var line = formatGmailQueryLog(list[q], threads.length);
+    var result = searchClientThreads_(list[q]);
+    var line = formatGmailQueryLog(list[q], result.threads.length) + (result.capped ? ' capped' : '');
     queryLogs.push(line);
     if (typeof Logger !== 'undefined' && Logger.log) Logger.log(line);
-    var candidates = 0;
-    for (var t = 0; t < threads.length; t++) {
-      var id = threads[t].getId();
-      if (rowsByThread[id]) {
-        candidates += rowsByThread[id].length;
-        continue;
-      }
-      var rows = lightMessagesFromThread_(threads[t], zone);
-      rowsByThread[id] = rows;
-      candidates += rows.length;
-      found = found.concat(rows);
+    if (result.capped) capped.push(q + 1);
+    var ids = [];
+    for (var t = 0; t < result.threads.length; t++) {
+      var id = result.threads[t].getId();
+      ids.push(id);
+      if (threadsById[id]) continue;
+      threadsById[id] = result.threads[t];
+      order.push(id);
     }
+    perQuery.push(ids);
+  }
+  var labeled = {};
+  var labelQuery = source.month ? processedLabelQuery(source.processedLabel, source.month) : '';
+  if (labelQuery) {
+    var marked = searchClientThreads_(labelQuery).threads;
+    for (var k = 0; k < marked.length; k++) labeled[marked[k].getId()] = true;
+  }
+  var rowsByThread = {};
+  for (var c = 0; c < order.length; c += CLIENT_THREAD_CHUNK) {
+    var chunk = order.slice(c, c + CLIENT_THREAD_CHUNK);
+    var threads = [];
+    for (var n = 0; n < chunk.length; n++) threads.push(threadsById[chunk[n]]);
+    var messages = GmailApp.getMessagesForThreads(threads);
+    for (var m = 0; m < chunk.length; m++) {
+      var labels = labeled[chunk[m]] ? [source.processedLabel || 'invoices/processed'] : [];
+      rowsByThread[chunk[m]] = lightMessageRows(chunk[m], messages[m] || [], zone, labels);
+      found = found.concat(rowsByThread[chunk[m]]);
+    }
+  }
+  for (q = 0; q < perQuery.length; q++) {
+    var candidates = 0;
+    for (var r = 0; r < perQuery[q].length; r++) candidates += (rowsByThread[perQuery[q][r]] || []).length;
     queryCounts.push(candidates);
   }
-  return { messages: found, queryLogs: queryLogs, queryCounts: queryCounts };
+  return { messages: found, queryLogs: queryLogs, queryCounts: queryCounts, capped: capped };
 }
 
-function lightMessagesFromThread_(thread, timeZone) {
-  var labels = [];
-  var labelObjects = thread.getLabels();
-  for (var i = 0; i < labelObjects.length; i++) labels.push(labelObjects[i].getName());
-  var threadId = thread.getId();
-  var messages = thread.getMessages();
+function lightMessageRows(threadId, messages, timeZone, labels) {
   var rows = [];
   for (var m = 0; m < messages.length; m++) {
     rows.push({
@@ -766,6 +816,9 @@ if (typeof module !== 'undefined') {
     partitionCollectMessages: partitionCollectMessages,
     hasProcessedLabel_: hasProcessedLabel_,
     gmailFailureIsPassing: gmailFailureIsPassing,
+    processedLabelQuery: processedLabelQuery,
+    cappedQueriesNote: cappedQueriesNote,
+    CLIENT_SEARCH_MAX_THREADS: CLIENT_SEARCH_MAX_THREADS,
     readClientMessages: readClientMessages,
     labelClientThreads: labelClientThreads,
     buildFixtureSearchQueries: buildFixtureSearchQueries,

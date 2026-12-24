@@ -303,6 +303,23 @@ function clearCollectDone_() {
 }
 
 /**
+ * Where a batch spent its time, for RunLog: before the collection (lock,
+ * settings), the light scan, the messages, the labels; and how many of the
+ * pending messages it read.
+ */
+function formatBatchTiming(t) {
+  var source = t || {};
+  var secs = function (ms) {
+    var n = Number(ms);
+    return (isFinite(n) && n > 0 ? Math.round(n / 1000) : 0) + 's';
+  };
+  return (
+    'timing wait ' + secs(source.waitMs) + ', scan ' + secs(source.scanMs) + ', work ' + secs(source.workMs) +
+    ', label ' + secs(source.labelMs) + '; read ' + (Number(source.read) || 0) + ' of ' + (Number(source.pending) || 0) + ' pending'
+  );
+}
+
+/**
  * Searches Gmail with Settings queries and the month window, light (ids,
  * dates, labels). Then reads, one message at a time and inside the time
  * budget, only the messages not finished yet: their body, files and links,
@@ -320,6 +337,7 @@ function collectClientMonth(config, limit) {
   var budgetMs = options.budgetMs != null ? Number(options.budgetMs) : RUN_TIME_BUDGET_MS;
   var messageCap = Number(options.messageLimit) > 0 ? Number(options.messageLimit) : Infinity;
   var documentCap = Number(options.documentLimit) > 0 ? Number(options.documentLimit) : Infinity;
+  var enteredAt = Date.now();
   var month = resolveCollectMonth(source.month, source.today || todayYmd_());
   var plan = buildCollectQueries({
     month: month,
@@ -331,7 +349,7 @@ function collectClientMonth(config, limit) {
   var zone = Session.getScriptTimeZone() || 'Asia/Jerusalem';
   var mailbox = currentMailbox_();
   var existing = readInvoiceRows();
-  var searched = readClientMessages(plan.queries, zone);
+  var searched = readClientMessages(plan.queries, zone, { processedLabel: source.processed_label, month: plan.month });
   var partitioned = partitionCollectMessages(searched.messages, {
     month: plan.month,
     processedLabel: source.processed_label,
@@ -348,6 +366,7 @@ function collectClientMonth(config, limit) {
   searched.queryLogs.push(keptLine);
   if (typeof Logger !== 'undefined' && Logger.log) Logger.log(keptLine);
   var settings = clientExtractConfig_(source, plan.month);
+  var scannedAt = Date.now();
   var read = 0;
   var processed = 0;
   var finishedCount = 0;
@@ -471,6 +490,7 @@ function collectClientMonth(config, limit) {
     setDriveRetryWaits_(waitsBefore);
     if (unsaved) writeCollectDone_(done);
   }
+  var workedAt = Date.now();
   var storedIds = storedMessageIds_(existing);
   var threadIds = threadsDoneToLabel(partitioned.kept, done, storedIds, touched, source.processed_label);
   if (threadIds.length) labelClientThreads(threadIds, source.processed_label || 'invoices/processed');
@@ -478,6 +498,19 @@ function collectClientMonth(config, limit) {
   var nothing = 0;
   for (var k = 0; k < partitioned.kept.length; k++) if (done.n[partitioned.kept[k].id]) nothing++;
   if (nothing) skipped['no invoice attachment or body'] = nothing;
+  var coverage = formatRunCoverage(searched.queryCounts, skipped, searched.messages.length);
+  var capped = cappedQueriesNote(searched.capped);
+  if (capped) coverage += '; ' + capped;
+  coverage +=
+    '; ' +
+    formatBatchTiming({
+      waitMs: enteredAt - startedAt,
+      scanMs: scannedAt - enteredAt,
+      workMs: workedAt - scannedAt,
+      labelMs: Date.now() - workedAt,
+      read: read,
+      pending: pending.length
+    });
   return {
     month: plan.month,
     messages: read,
@@ -486,7 +519,7 @@ function collectClientMonth(config, limit) {
     rateLimited: rateLimited,
     queryLogs: searched.queryLogs,
     scanned: searched.messages.length,
-    coverage: formatRunCoverage(searched.queryCounts, skipped, searched.messages.length),
+    coverage: coverage,
     remaining: pending.length - finishedCount
   };
 }
@@ -599,19 +632,35 @@ function killedRunLogRows(values, nowMs, skipRow) {
   return out;
 }
 
-function markKilledRunLogRows_(skipRow) {
+/** Marks stopped runs `killed`; returns how many of them were `mailbox`'s. */
+function markKilledRunLogRows_(skipRow, mailbox) {
   var sheet = runLogSheet_();
   var last = sheet.getLastRow();
   if (last < 2) return 0;
   var first = Math.max(2, last - 49);
   var values = [RUN_LOG_HEADERS].concat(sheet.getRange(first, 1, last - first + 1, RUN_LOG_HEADERS.length).getValues());
   var rows = killedRunLogRows(values, Date.now(), skipRow - first + 2);
+  var mine = 0;
   for (var i = 0; i < rows.length; i++) {
     var sheetRow = rows[i] - 2 + first;
     sheet.getRange(sheetRow, 7).setValue('stopped by the Apps Script 6-minute limit; the next batch continued');
     sheet.getRange(sheetRow, 8).setValue('killed');
+    if (String(values[rows[i] - 1][10] || '').toLowerCase() === String(mailbox || '').toLowerCase()) mine++;
   }
-  return rows.length;
+  return mine;
+}
+
+/**
+ * LAST_RUN while a batch runs: the status page shows the batch is running
+ * and, when the batch before it was stopped by Apps Script, says so.
+ */
+function runningLastRun(month, mailbox, previous, killedMine) {
+  var run = { status: 'partial', month: month, mailbox: mailbox };
+  if (previous && previous.month === month && Number(previous.remaining) < 1e9) run.remaining = Number(previous.remaining);
+  run.note = killedMine
+    ? 'the last batch was stopped by the Apps Script 6-minute limit; the next batch is running'
+    : 'a batch is running';
+  return run;
 }
 
 /**
@@ -723,6 +772,10 @@ function runMonthlyJob(month) {
   }
 }
 
+function secondsSince_(ms) {
+  return Math.round((Date.now() - ms) / 1000) + 's';
+}
+
 /** Remembers `month` for continueMonthlyJob, keeping its progress if it is the same month. */
 function queueMonthProgress_(month) {
   var previous = readMonthlyProgress_();
@@ -779,8 +832,9 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
     config.month = month;
     entry = newRunLogEntry_(config, me);
     logRow = beginRunLog_(entry);
+    var killedMine = 0;
     try {
-      markKilledRunLogRows_(logRow);
+      killedMine = markKilledRunLogRows_(logRow, me);
     } catch (ignore) {
       // Only a label on old rows; never a reason to stop the batch.
     }
@@ -790,6 +844,7 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
     // Before any work: if Apps Script stops this run, the chain still goes on.
     writeMonthlyProgress_(start.progress);
     scheduleContinueRun_(SAFETY_CONTINUE_MS);
+    writeLastRun_(runningLastRun(month, me, previous, killedMine));
     var collected = collectClientMonth(config, {
       messageLimit: normalizeBatchSize(config.batch_size, 20),
       startedAt: startedMs
@@ -819,6 +874,7 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
       entry.coverage += ocrWait
         ? '; Drive OCR quota reached, left ' + collected.remaining + ' messages, next batch in ' + OCR_WAIT_MS / 60000 + ' minutes'
         : '; left ' + collected.remaining + ' messages, next batch in 1 minute';
+      entry.coverage += '; run ' + secondsSince_(startedMs);
       updateRunLog_(logRow, entry);
       var last = { status: 'partial', month: month, mailbox: me, remaining: collected.remaining };
       if (ocrWait) last.note = 'Drive OCR quota reached, next batch in ' + OCR_WAIT_MS / 60000 + ' minutes';
@@ -835,7 +891,7 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
       entry.status = 'partial';
       entry.rows = collected.rows || 0;
       entry.files = collected.files || 0;
-      entry.coverage += '; all messages collected, the pack is made in the next run in 1 minute';
+      entry.coverage += '; all messages collected, the pack is made in the next run in 1 minute; run ' + secondsSince_(startedMs);
       updateRunLog_(logRow, entry);
       writeLastRun_({ status: 'partial', month: month, mailbox: me, remaining: 0, note: 'all messages collected, making the pack next' });
       return { month: month, partial: true, messages: entry.messages, remaining: 0, ocrWait: false };
@@ -844,7 +900,9 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
     var mailboxes = packMailboxes(me, config);
     var missing = missingMailboxes(mailboxes.slice(1), states, month);
     if (missing.length) entry.coverage += '; not collected by their owners yet: ' + missing.join(', ');
+    var packStarted = Date.now();
     var result = publishMonth_(config, month, { scanned: collected.scanned || 0 }, mailboxes);
+    entry.coverage += '; pack ' + secondsSince_(packStarted);
     // Only now: a pack run that Apps Script stops is tried again by the safety
     // trigger; once the pack is made, the chain ends (and the report is not sent twice).
     writeMonthlyProgress_(null);
@@ -852,6 +910,7 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
     var reportNote = sendRunReport_(me, config, month, collected.scanned || 0, mailboxes, missing, result);
     if (reportNote) entry.coverage += '; ' + reportNote;
     delete result.packRows;
+    entry.coverage += '; run ' + secondsSince_(startedMs);
     entry.finishedAt = new Date();
     entry.files = result.pages || 0;
     entry.rows = result.documents || 0;
@@ -1026,6 +1085,7 @@ if (typeof module !== 'undefined') {
     sameProgressVersion: sameProgressVersion,
     startBatchProgress: startBatchProgress,
     killedRunLogRows: killedRunLogRows,
+    runningLastRun: runningLastRun,
     UNFINISHED_LIMIT: UNFINISHED_LIMIT,
     SAFETY_CONTINUE_MS: SAFETY_CONTINUE_MS,
     collectDoneState: collectDoneState,
@@ -1035,6 +1095,7 @@ if (typeof module !== 'undefined') {
     pendingCollectMessages: pendingCollectMessages,
     threadsDoneToLabel: threadsDoneToLabel,
     collectClientMonth: collectClientMonth,
+    formatBatchTiming: formatBatchTiming,
     ocrWaitsBefore: ocrWaitsBefore,
     OCR_WAIT_LIMIT: OCR_WAIT_LIMIT,
     OCR_WAIT_MS: OCR_WAIT_MS,

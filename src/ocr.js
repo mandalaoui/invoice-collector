@@ -682,29 +682,60 @@ function ocrCacheSheet_() {
   return sheet;
 }
 
+/**
+ * fileId → sheet row, from the id column (A2:A). The first id wins, as the
+ * old full-sheet search did.
+ * @param {Array<Array<*>>} idColumn values of A2:A
+ * @return {Object<string, number>}
+ */
+function ocrCacheIndex(idColumn) {
+  var index = {};
+  var list = idColumn || [];
+  for (var i = 0; i < list.length; i++) {
+    var id = String((list[i] && list[i][0]) || '');
+    if (id && !Object.prototype.hasOwnProperty.call(index, id)) index[id] = i + 2;
+  }
+  return index;
+}
+
+/**
+ * Read once per run: the id column only, not the cached texts. A batch used
+ * to read the whole sheet (every text) twice for every file.
+ */
+var ocrCacheIndex_ = null;
+
+function ocrCacheRowIndex_(sheet) {
+  if (ocrCacheIndex_) return ocrCacheIndex_;
+  var last = sheet.getLastRow();
+  ocrCacheIndex_ = last < 2 ? {} : ocrCacheIndex(sheet.getRange(2, 1, last - 1, 1).getValues());
+  return ocrCacheIndex_;
+}
+
 function readOcrCache_(fileId) {
   if (typeof global !== 'undefined' && global.OCR_CACHE_ROWS_FOR_TEST) {
     return ocrCacheLookup_(global.OCR_CACHE_ROWS_FOR_TEST, fileId);
   }
   if (!fileId || typeof SpreadsheetApp === 'undefined') return null;
   var sheet = ocrCacheSheet_();
-  return ocrCacheLookup_(sheet.getDataRange().getValues(), fileId);
+  var row = ocrCacheRowIndex_(sheet)[String(fileId)];
+  if (!row) return null;
+  return ocrCacheLookup_([OCR_CACHE_HEADERS, sheet.getRange(row, 1, 1, 4).getValues()[0]], fileId);
 }
 
 function writeOcrCache_(fileId, mimeType, text) {
   if (typeof global !== 'undefined' && global.OCR_CACHE_ROWS_FOR_TEST) return;
   if (!fileId || !text || typeof SpreadsheetApp === 'undefined') return;
   var sheet = ocrCacheSheet_();
-  var values = sheet.getDataRange().getValues();
+  var index = ocrCacheRowIndex_(sheet);
   var cell = typeof sheetTextCell === 'function' ? sheetTextCell(String(text)) : String(text);
   var row = [String(fileId), String(mimeType || ''), cell, new Date()];
-  for (var i = 1; i < values.length; i++) {
-    if (String(values[i][0] || '') === String(fileId)) {
-      sheet.getRange(i + 1, 1, 1, 4).setValues([row]);
-      return;
-    }
+  var at = index[String(fileId)];
+  if (at) {
+    sheet.getRange(at, 1, 1, 4).setValues([row]);
+    return;
   }
   sheet.appendRow(row);
+  index[String(fileId)] = sheet.getLastRow();
 }
 
 function ocrInsertFailed_(resource, options, error) {
@@ -886,6 +917,9 @@ if (typeof module !== 'undefined') {
     readDriveFileText: readDriveFileText,
     ocrCacheLookup_: ocrCacheLookup_,
     isDriveRateLimit_: isDriveRateLimit_,
-    driveRetryAllowed: driveRetryAllowed
+    driveRetryAllowed: driveRetryAllowed,
+    ocrCacheIndex: ocrCacheIndex,
+    readOcrCache_: readOcrCache_,
+    writeOcrCache_: writeOcrCache_
   };
 }

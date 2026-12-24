@@ -13,6 +13,7 @@ function clearOcrCache() {
   }
   var cleared = Math.max(sheet.getLastRow() - 1, 0);
   if (cleared) sheet.deleteRows(2, cleared);
+  ocrCacheIndex_ = null; // the rows this run knew are gone
   Logger.log('clearOcrCache cleared %s', cleared);
   return { cleared: cleared };
 }

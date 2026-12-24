@@ -284,7 +284,7 @@ function diagnoseQueryCounts_(config) {
   var queries = [];
   var i;
   for (i = 0; i < plan.queries.length; i++) {
-    queries.push({ query: plan.queries[i], count: searchClientThreads_(plan.queries[i]).length });
+    queries.push({ query: plan.queries[i], count: searchClientThreads_(plan.queries[i]).threads.length });
   }
   return { month: plan.month, queries: queries };
 }
@@ -432,7 +432,7 @@ function clearMonthLabels_(config, month) {
   var threads = [];
   var q;
   for (q = 0; q < plan.queries.length; q++) {
-    var found = searchClientThreads_(plan.queries[q]);
+    var found = searchClientThreads_(plan.queries[q]).threads;
     var t;
     for (t = 0; t < found.length; t++) {
       var id = found[t].getId();

@@ -148,7 +148,7 @@ function fakeMailbox(count) {
 function withFakeServices(count, run, shape) {
   const names = [
     'Session', 'PropertiesService', 'currentMailbox_', 'readInvoiceRows', 'readClientMessages', 'readClientMessage_',
-    'gmailFailureIsPassing',
+    'gmailFailureIsPassing', 'cappedQueriesNote',
     'responsesForMessage_', 'noticeWithoutInvoice', 'notInvoiceNotice', 'buildCollectQueries', 'partitionCollectMessages',
     'formatRunCoverage', 'resolveCollectMonth', 'buildCollectWork', 'messageIdFromSource', 'staleMessageIds',
     'messageVersionStale', 'sourcesForMessage', 'runShouldStop', 'RUN_TIME_BUDGET_MS', 'EXTRACT_VERSION',
@@ -197,6 +197,7 @@ function withFakeServices(count, run, shape) {
       return box.messages.find((m) => m.id === id) || null;
     },
     gmailFailureIsPassing: gmail.gmailFailureIsPassing,
+    cappedQueriesNote: gmail.cappedQueriesNote,
     responsesForMessage_: () => ({}),
     noticeWithoutInvoice: () => null,
     notInvoiceNotice: () => null,
@@ -288,6 +289,7 @@ test('hundreds of messages: each batch stays in its time budget, reads only what
     // Running the month again reads nothing and finds nothing left.
     const again = batch(box);
     assert.deepEqual([again.messages, again.remaining, again.files], [0, 0, 0]);
+    assert.match(again.coverage, /timing wait \d+s, scan \d+s, work \d+s, label \d+s; read 0 of 0 pending$/);
   });
 });
 

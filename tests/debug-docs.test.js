@@ -107,7 +107,11 @@ test('plain חשבונית, reversed document numbers, and same-line amounts', (
   assert.equal(reversed.doc_number, 'REC-2001');
 });
 
-test('debug docs: per-field before and after', () => {
+// tests/real/ holds real documents and is not in git (.gitignore): only a
+// computer that has them runs this test.
+const REAL_DOCS = path.join(__dirname, 'real', 'debug-docs');
+
+test('debug docs: per-field before and after', { skip: !fs.existsSync(REAL_DOCS) && 'tests/real/debug-docs is not on this computer' }, () => {
   const value = settings();
   const sender = { senderName: 'Omer Mandalaoui' };
   const cases = [];

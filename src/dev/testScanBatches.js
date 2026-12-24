@@ -50,7 +50,10 @@ function testScanBatches() {
       vendor_whitelist: config.vendor_whitelist
     });
     var began = Date.now();
-    var searched = readClientMessages(plan.queries, Session.getScriptTimeZone() || 'Asia/Jerusalem');
+    var searched = readClientMessages(plan.queries, Session.getScriptTimeZone() || 'Asia/Jerusalem', {
+      processedLabel: config.processed_label,
+      month: plan.month
+    });
     var scanMs = Date.now() - began;
     for (var q = 0; q < searched.queryLogs.length; q++) Logger.log('testScanBatches %s', searched.queryLogs[q]);
     var existing = readInvoiceRows();
@@ -69,12 +72,9 @@ function testScanBatches() {
       'testScanBatches %s %s: %s messages found, %s in the month, %s still to read; scan took %s s',
       currentMailbox_(), plan.month, searched.messages.length, kept.length, left.length, Math.round(scanMs / 100) / 10
     );
-    for (var c = 0; c < searched.queryLogs.length; c++) {
-      var threads = /count=(\d+)$/.exec(searched.queryLogs[c]);
-      if (threads && Number(threads[1]) >= CLIENT_SEARCH_MAX_THREADS) {
-        Logger.log('testScanBatches query %s reached %s threads: some mail may be missed', c + 1, CLIENT_SEARCH_MAX_THREADS);
-      }
-    }
+    var capped = cappedQueriesNote(searched.capped);
+    if (capped) Logger.log('testScanBatches %s', capped);
+    scanCheck_(results, 'no query stopped at the thread limit', !capped, capped || CLIENT_SEARCH_MAX_THREADS + ' threads a query');
     scanCheck_(
       results,
       'light scan leaves most of the budget',
