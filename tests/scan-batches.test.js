@@ -156,7 +156,7 @@ function withFakeServices(count, run, shape) {
     'setDriveRetryWaits_', 'isDriveRateLimit_', 'hasProcessedLabel_', 'labelClientThreads', 'appendInvoiceRows',
     'deleteInvoiceSources_', 'savePlannedCopies', 'DriveApp', 'readDriveFileText', 'invoiceRowsFromText',
     'emailFromHeader', 'applyClassification', 'classifyInvoice', 'ensureMonthFolder', 'rememberInvoicesFolderId',
-    'buildInvoiceFileName', 'todayYmd_', 'Logger'
+    'buildInvoiceFileName', 'todayYmd_', 'Logger', 'isBodyPdfSource_', 'isBodyPdfConversionError'
   ];
   const saved = {};
   for (const name of names) saved[name] = global[name];
@@ -240,7 +240,9 @@ function withFakeServices(count, run, shape) {
     rememberInvoicesFolderId: () => {},
     buildInvoiceFileName: () => 'x.pdf',
     todayYmd_: () => '2026-12-24',
-    Logger: { log() {} }
+    Logger: { log() {} },
+    isBodyPdfSource_: drive.isBodyPdfSource_,
+    isBodyPdfConversionError: drive.isBodyPdfConversionError
   });
   Date.now = () => clock;
   try {
@@ -426,4 +428,139 @@ test('a message the search found that Gmail cannot read fails the run clearly in
     global.readClientMessage_ = (id) => (id === gone ? null : real(id));
     assert.throws(() => batch(box), /Gmail could not read message m0000/);
   });
+});
+
+/** Odd messages carry an invoice in the email body instead of nothing. */
+function bodyInvoices(messages) {
+  for (let i = 1; i < messages.length; i += 2) messages[i].body = '<p>חשבונית מס ' + i + ' סה"כ 117</p>';
+  return messages;
+}
+
+/**
+ * Saves files through the real htmlBodyToPdfBlob with fake conversions:
+ * the body of every message in `broken` fails every way; `limit` is a
+ * service error thrown by the first way.
+ */
+function withBodyConversion(box, broken, limit) {
+  const services = { HtmlService: global.HtmlService, Utilities: global.Utilities, MimeType: global.MimeType };
+  const pdf = { getBytes: () => Array.from(Buffer.from('%PDF-1.4\n')) };
+  global.MimeType = { PDF: 'application/pdf' };
+  global.HtmlService = {
+    createHtmlOutput(html) {
+      if (limit) throw new Error(limit);
+      const clean = html.indexOf('<!DOCTYPE html><html dir="rtl"') === 0;
+      if (clean ? box.cleanFails : html.indexOf('BROKEN') >= 0) {
+        throw new Error('Malformed HTML content: ' + html.slice(0, 40));
+      }
+      return { getAs: () => pdf };
+    }
+  };
+  global.Utilities = {
+    newBlob: (data, mime) => ({
+      getBytes: () => data,
+      getAs: () => {
+        if (box.cleanFails) throw new Error('Conversion failed');
+        return pdf;
+      }
+    })
+  };
+  for (const m of box.messages) if (broken.indexOf(m.id) >= 0) m.body = '<td>חשבונית מס BROKEN</div';
+  const save = global.savePlannedCopies;
+  global.savePlannedCopies = (plans) => {
+    if (drive.isBodyPdfSource_(plans[0].source)) {
+      const message = box.messages.find((m) => m.id === plans[0].messageId);
+      box.cleanFails = broken.indexOf(message.id) >= 0;
+      drive.htmlBodyToPdfBlob(message.body, 'x.pdf');
+    }
+    return save(plans);
+  };
+  return () => Object.assign(global, services);
+}
+
+test('a valid email body and a broken one both still save as a PDF', () => {
+  withFakeServices(4, (box) => {
+    const restore = withBodyConversion(box, []);
+    try {
+      box.messages[3].body = '<p>חשבונית מס BROKEN</span></html';
+      box.cleanFails = false;
+      const result = finish(box);
+      assert.equal(result.remaining, 0);
+      assert.deepEqual(box.rows.map((r) => [r.source, r.status]).sort(), [
+        ['m0000#0', 'OK'],
+        ['m0001#email_body', 'OK'],
+        ['m0002#0', 'OK'],
+        ['m0003#email_body', 'OK']
+      ]);
+    } finally {
+      restore();
+    }
+  }, bodyInvoices);
+});
+
+test('a body no conversion can save: one REVIEW row, the message is done, and every other message is collected', () => {
+  withFakeServices(8, (box) => {
+    const restore = withBodyConversion(box, ['m0003']);
+    try {
+      const result = finish(box);
+      assert.equal(result.remaining, 0);
+      assert.equal(box.rows.length, 8, '4 attachments, 3 bodies, 1 REVIEW row');
+      const review = box.rows.filter((r) => r.status === 'REVIEW');
+      assert.equal(review.length, 1);
+      assert.equal(review[0].source, 'm0003#email_body');
+      assert.equal(review[0].extract_version, global.EXTRACT_VERSION);
+      assert.equal(review[0].mailbox, 'elad@example.co.il');
+      assert.match(review[0].notes, /^review: email body was not saved as a PDF.*\(message m0003\): Email body did not convert to a PDF \(way 1: Malformed HTML/);
+      assert.equal(review[0].file_link, undefined, 'no file was made for it');
+      // Its thread is labeled like any finished message, and a second run reads nothing again.
+      assert.ok(box.labeled.indexOf('t1') >= 0);
+      const reads = box.heavyReads.length;
+      const again = batch(box);
+      assert.deepEqual([again.messages, again.remaining, again.files, again.rows], [0, 0, 0, 0]);
+      assert.equal(box.heavyReads.length, reads);
+      assert.equal(box.rows.length, 8, 'no duplicate REVIEW row');
+    } finally {
+      restore();
+    }
+  }, bodyInvoices);
+});
+
+test('a quota or permission error while saving a body still stops the run as before', () => {
+  for (const limit of ['Service invoked too many times for one day: docs.', 'You do not have permission to call createHtmlOutput']) {
+    withFakeServices(4, (box) => {
+      const restore = withBodyConversion(box, [], limit);
+      try {
+        assert.throws(() => batch(box), (e) => e.message === limit);
+        assert.equal(box.rows.some((r) => r.status === 'REVIEW'), false);
+      } finally {
+        restore();
+      }
+    }, bodyInvoices);
+  }
+});
+
+test('the OCR quota on a body file still ends the batch to continue later, with no REVIEW row', () => {
+  withFakeServices(4, (box) => {
+    const save = global.savePlannedCopies;
+    let once = true;
+    global.savePlannedCopies = (plans) => {
+      if (once && drive.isBodyPdfSource_(plans[0].source)) {
+        once = false;
+        throw new Error('User rate limit exceeded');
+      }
+      return save(plans);
+    };
+    const cut = batch(box);
+    assert.match(cut.rateLimited, /User rate limit exceeded/);
+    assert.ok(cut.remaining > 0);
+    finish(box);
+    assert.equal(box.rows.length, 4);
+    assert.equal(box.rows.some((r) => r.status === 'REVIEW'), false);
+  }, bodyInvoices);
+});
+
+test('the run catches only a body conversion failure, and only for an email body', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  const collect = source.slice(source.indexOf('function collectClientMonth'), source.indexOf('function splitStoredPlans'));
+  assert.match(collect, /if \(isBodyPdfSource_\(item\.source\) && isBodyPdfConversionError\(error\)\)/);
+  assert.match(collect, /if \(!isDriveRateLimit_\(error\)\) throw error;/);
 });

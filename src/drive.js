@@ -673,19 +673,132 @@ function filesNamed_(folder, name) {
   return found;
 }
 
+var BODY_PDF_FAILED = 'Email body did not convert to a PDF';
+
+/**
+ * Quota, permission and time errors: a fallback would hit them again, and
+ * the run must handle them as it always did.
+ */
+function isServiceLimitError_(error) {
+  var text = String(error && error.message ? error.message : error).slice(0, 120);
+  // HtmlService quotes the email's own HTML in this error, and that text may say anything.
+  if (/^\s*Malformed HTML/i.test(text)) return false;
+  return /rate limit|too many times|quota|limit exceeded|exceeded maximum execution time|permission|authoriz|access denied|not have access/i.test(
+    text
+  );
+}
+
+/** True when htmlBodyToPdfBlob tried every conversion and none made a PDF. */
+function isBodyPdfConversionError(error) {
+  if (!error) return false;
+  if (error.bodyPdfConversion === true) return true;
+  return String(error.message || error).indexOf(BODY_PDF_FAILED) === 0;
+}
+
+var HTML_ENTITIES_ = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" };
+
+/**
+ * The readable text of an email body: no tags, scripts or styles; blocks and
+ * line breaks become new lines; entities decoded; RTL and LTR marks kept.
+ * @param {string} html
+ * @return {string}
+ */
+function emailBodyPlainText(html) {
+  var text = String(html || '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|head|title)\b[\s\S]*?(<\/\1\s*>|$)/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h[1-6]|table|blockquote)\s*>/gi, '\n')
+    .replace(/<\/(td|th)\s*>/gi, ' ')
+    .replace(/<[^>]*>?/g, ' ');
+  text = text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*|#39);/gi, function (all, name) {
+    var key = name.toLowerCase();
+    if (HTML_ENTITIES_[key] != null) return HTML_ENTITIES_[key];
+    var code = key.charAt(1) === 'x' ? parseInt(key.slice(2), 16) : key.charAt(0) === '#' ? parseInt(key.slice(1), 10) : NaN;
+    if (isFinite(code) && code > 0 && code <= 0x10ffff) {
+      try {
+        return String.fromCodePoint(code);
+      } catch (ignore) {
+        return ' ';
+      }
+    }
+    return all;
+  });
+  var lines = text.split(/\r?\n/);
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].replace(/[ \t\u00a0]+/g, ' ').trim();
+    if (line || (out.length && out[out.length - 1])) out.push(line);
+  }
+  return out.join('\n').trim();
+}
+
+/**
+ * A small, well-formed UTF-8 page that shows `text` right to left, with every
+ * character escaped. The last way to keep an email body as a PDF.
+ * @param {string} text
+ * @return {string}
+ */
+function plainTextBodyHtml(text) {
+  var safe = String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  return (
+    '<!DOCTYPE html><html dir="rtl" lang="he"><head><meta charset="UTF-8"></head>' +
+    '<body dir="rtl" style="font-family:Arial,sans-serif;font-size:12pt;">' +
+    '<pre dir="auto" style="white-space:pre-wrap;font-family:inherit;">' + safe + '</pre>' +
+    '</body></html>'
+  );
+}
+
 /**
  * Renders an email body to a new PDF. This does not write the PDF to Drive.
+ * Tries, in order: HtmlService; the HTML as a blob; the body's plain text on
+ * a clean RTL page. A quota, permission or time error is thrown as it is.
+ * When every way fails, the error says so (isBodyPdfConversionError).
  * @param {string} html
  * @param {string} fileName
  * @return {GoogleAppsScript.Base.Blob}
  */
 function htmlBodyToPdfBlob(html, fileName) {
-  if (!String(html || '').trim()) throw new Error('Email body is empty');
-  var output = HtmlService.createHtmlOutput(String(html));
-  var pdf = typeof output.getAs === 'function' ? output.getAs(MimeType.PDF) : output.getBlob().getAs(MimeType.PDF);
-  var bytes = pdf.getBytes();
-  if (!isPdfBytes(bytes)) throw new Error('Email body did not convert to a PDF');
-  return Utilities.newBlob(bytes, MimeType.PDF, fileName);
+  var body = String(html || '');
+  if (!body.trim()) throw new Error('Email body is empty');
+  var ways = [
+    function () {
+      var output = HtmlService.createHtmlOutput(body);
+      return typeof output.getAs === 'function' ? output.getAs(MimeType.PDF) : output.getBlob().getAs(MimeType.PDF);
+    },
+    function () {
+      return Utilities.newBlob(body, 'text/html', 'body.html').getAs(MimeType.PDF);
+    },
+    function () {
+      var page = plainTextBodyHtml(emailBodyPlainText(body));
+      try {
+        var output = HtmlService.createHtmlOutput(page);
+        return typeof output.getAs === 'function' ? output.getAs(MimeType.PDF) : output.getBlob().getAs(MimeType.PDF);
+      } catch (error) {
+        if (isServiceLimitError_(error)) throw error;
+        return Utilities.newBlob(page, 'text/html', 'body.html').getAs(MimeType.PDF);
+      }
+    }
+  ];
+  var failures = [];
+  for (var i = 0; i < ways.length; i++) {
+    try {
+      var bytes = ways[i]().getBytes();
+      if (isPdfBytes(bytes)) return Utilities.newBlob(bytes, MimeType.PDF, fileName);
+      failures.push('way ' + (i + 1) + ': not a PDF');
+    } catch (error) {
+      if (isServiceLimitError_(error)) throw error;
+      failures.push('way ' + (i + 1) + ': ' + String(error && error.message ? error.message : error).slice(0, 120));
+    }
+  }
+  var failed = new Error(BODY_PDF_FAILED + ' (' + failures.join('; ') + ')');
+  failed.bodyPdfConversion = true;
+  throw failed;
 }
 
 /**
@@ -778,6 +891,10 @@ if (typeof module !== 'undefined') {
     ensureMonthFolder: ensureMonthFolder,
     rememberInvoicesFolderId: rememberInvoicesFolderId,
     htmlBodyToPdfBlob: htmlBodyToPdfBlob,
+    emailBodyPlainText: emailBodyPlainText,
+    plainTextBodyHtml: plainTextBodyHtml,
+    isBodyPdfConversionError: isBodyPdfConversionError,
+    isServiceLimitError_: isServiceLimitError_,
     savePlannedCopies: savePlannedCopies
   };
 }

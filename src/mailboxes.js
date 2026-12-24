@@ -497,9 +497,13 @@ function checkSharedAccess_() {
 
 /**
  * Run page: starts collecting `month` for this person. The page does not run
- * the batch itself: it schedules it, so every batch runs from a time trigger,
- * with the same code (the project's latest code; a web app deployment keeps
- * an older version) and the full time limit. Returns the result lines.
+ * the batch itself: it schedules it, so every batch runs from a time trigger
+ * with the full time limit. Returns the result lines.
+ * The trigger (continueMonthlyJob) is made from the web app, so it runs the
+ * deployment's version, not the project's latest code: the run log shows
+ * it on "version 8" of the deployment. After a code change, update the
+ * existing web app deployment to a new version (same link), or the page and
+ * every batch keep running the old code.
  */
 function runMyMonth(month) {
   var text = String(month || '').trim();

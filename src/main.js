@@ -42,6 +42,26 @@ function clientSourceKey_(plan) {
 }
 
 /**
+ * The REVIEW row for an email body that did not convert to a PDF. It has no
+ * file; it names the message and the error, so a person can open the mail.
+ * @param {Object} plan the email_body plan
+ * @param {string} sourceKey
+ * @param {*} error
+ * @return {Object}
+ */
+function bodyPdfFailedRow(plan, sourceKey, error) {
+  var text = String(error && error.message ? error.message : error || '').replace(/\s+/g, ' ').slice(0, 300);
+  return {
+    vendor_name: plan.vendor || '',
+    doc_date: plan.date || '',
+    status: 'REVIEW',
+    notes: 'review: email body was not saved as a PDF, open the mail in Gmail (message ' + plan.messageId + '): ' + text,
+    source: sourceKey,
+    confidence: 0
+  };
+}
+
+/**
  * Rows this mailbox wrote. Rows without a mailbox (one-mailbox installs and
  * rows saved before mailboxes existed) count for everyone.
  */
@@ -460,6 +480,19 @@ function collectClientMonth(config, limit) {
             try {
               var stored = storeClientPlan_(item, plan.month, settings, existing, folder, source, mailbox);
             } catch (error) {
+              // An email body that no conversion could turn into a PDF: one
+              // REVIEW row says so, the message counts as done, and the run
+              // goes on. Quota, permission and time errors are not this.
+              if (isBodyPdfSource_(item.source) && isBodyPdfConversionError(error)) {
+                var failedRow = bodyPdfFailedRow(item, key, error);
+                failedRow.extract_version = EXTRACT_VERSION;
+                failedRow.mailbox = mailbox;
+                appendInvoiceRows([failedRow]);
+                existing.push(failedRow);
+                written++;
+                if (typeof Logger !== 'undefined' && Logger.log) Logger.log('REVIEW ' + failedRow.notes);
+                continue;
+              }
               // Drive's OCR quota: end the batch here and continue later. The
               // file is not finished, so its message runs again.
               if (!isDriveRateLimit_(error)) throw error;
@@ -1136,6 +1169,7 @@ if (typeof module !== 'undefined') {
     pendingCollectMessages: pendingCollectMessages,
     threadsDoneToLabel: threadsDoneToLabel,
     collectClientMonth: collectClientMonth,
+    bodyPdfFailedRow: bodyPdfFailedRow,
     formatBatchTiming: formatBatchTiming,
     ocrWaitsBefore: ocrWaitsBefore,
     OCR_WAIT_LIMIT: OCR_WAIT_LIMIT,
