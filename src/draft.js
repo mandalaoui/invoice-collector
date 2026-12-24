@@ -100,6 +100,23 @@ function draftTableRows_(included) {
   });
 }
 
+/**
+ * The REVIEW files, for the person who sends the draft: vendor, date and the
+ * file's link. They are not in the pack or the table.
+ */
+function draftReviewLines_(review) {
+  return (review || []).map(function (row) {
+    var doc = row || {};
+    var parts = [draftCell_(doc.vendor_name)];
+    var date = draftDate_(doc.doc_date);
+    if (date) parts.push(date);
+    return { text: parts.join(', '), link: String(doc.file_link || '').trim() };
+  });
+}
+
+var DRAFT_REVIEW_HEAD_ = 'לבדיקה שלך לפני השליחה: המסמכים האלה סומנו לבדיקה ולא נכללו בחבילה. ' +
+  'מחליטים על כל אחד, ומוחקים את הפסקה הזו לפני השליחה.';
+
 function draftTotalLines_(summary) {
   var byCurrency = (summary && summary.byCurrency) || {};
   var codes = Object.keys(byCurrency).sort(function (a, b) {
@@ -148,8 +165,15 @@ function buildAccountantDraft(input) {
   var totals = draftTotalLines_(summary);
   var closing = ['תודה,'];
   if (company) closing.push(company);
+  var review = draftReviewLines_(summary.review);
 
-  var text = ['שלום,', '', opening];
+  var text = [];
+  if (review.length) {
+    text.push('*** ' + DRAFT_REVIEW_HEAD_);
+    for (var r = 0; r < review.length; r++) text.push('- ' + review[r].text + (review[r].link ? ': ' + review[r].link : ''));
+    text.push('***', '');
+  }
+  text.push('שלום,', '', opening);
   if (tooLarge) text.push(tooLarge);
   text.push('');
   if (count) {
@@ -163,6 +187,17 @@ function buildAccountantDraft(input) {
 
   var cell = 'border:1px solid #ccc;padding:4px 8px;text-align:right;';
   var html = ['<div dir="rtl" style="font-family:Arial,sans-serif;text-align:right;">'];
+  if (review.length) {
+    html.push('<div style="border:2px solid #e0a800;background:#fff8e1;padding:8px 12px;margin-bottom:12px;">');
+    html.push('<p><b>' + escapeDraftHtml_(DRAFT_REVIEW_HEAD_) + '</b></p><ul>');
+    for (var h = 0; h < review.length; h++) {
+      html.push(
+        '<li>' + escapeDraftHtml_(review[h].text) +
+          (review[h].link ? ' – <a href="' + escapeDraftHtml_(review[h].link) + '">פתיחה</a>' : '') + '</li>'
+      );
+    }
+    html.push('</ul></div>');
+  }
   html.push('<p>שלום,</p>');
   html.push('<p>' + escapeDraftHtml_(opening) + '</p>');
   if (tooLarge) {

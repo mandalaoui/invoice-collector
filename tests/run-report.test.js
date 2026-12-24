@@ -9,7 +9,7 @@ const BAR = 'bar@example.co.il';
 
 const rows = [
   { mailbox: ME, status: 'OK', vendor_name: 'נגריית דמה בע"מ', doc_number: '2026115', total: 1180, vat_amount: 180, currency: 'ILS' },
-  { mailbox: ME, status: 'REVIEW', vendor_name: 'מאפיית <דמה>', doc_number: '', total: 50, currency: 'ILS', notes: 'review: total was not found; low confidence' },
+  { mailbox: ME, status: 'REVIEW', vendor_name: 'מאפיית <דמה>', doc_number: '', total: 50, currency: 'ILS', notes: 'review: total was not found; low confidence', file_link: 'https://drive.google.com/file/d/r1/view' },
   { mailbox: ME, status: 'NOT_INVOICE', vendor_name: 'פרק מפרט', notes: 'not an invoice: long document without an invoice title' },
   { mailbox: BAR, status: 'DUPLICATE', vendor_name: 'נגריית דמה בע"מ', notes: 'duplicate: same file, first in ' + ME },
   { mailbox: BAR, status: 'OK', vendor_name: 'Northwind Models, Inc.', total: 49, currency: 'USD' }
@@ -41,14 +41,16 @@ test('the run report says what was read, from which mailboxes, and what came out
   assert.equal(mail.to, ME);
   assert.equal(mail.subject, 'דוח איסוף חשבוניות 11/2026 – ' + ME);
   const lines = mail.body.split('\n');
-  assert.ok(lines.includes('ההרצה של 11/2026 הסתיימה. 3 מסמכים בחבילה לרואה החשבון, מתוכם 1 לבדיקה ידנית.'));
+  // REVIEW is not in the pack: it is counted and listed apart, and left out of the totals.
+  assert.ok(lines.includes('ההרצה של 11/2026 הסתיימה. 2 מסמכים בחבילה לרואה החשבון. 1 מסמכים לבדיקה ידנית לא נכללו בחבילה: צריך להחליט על כל אחד.'));
   assert.ok(lines.includes('נבדקו 40 מיילים של 11/2026 בתיבה ' + ME + '.'));
   assert.ok(lines.includes('נכללו גם המסמכים שכבר נאספו מ: ' + BAR + '.'));
-  assert.ok(lines.includes(ME + ' | 3 | 2 | 1 | 1 | 0'));
+  assert.ok(lines.includes(ME + ' | 3 | 1 | 1 | 1 | 0'));
   assert.ok(lines.includes(BAR + ' | 2 | 1 | 0 | 0 | 1'));
-  assert.ok(lines.includes('סה"כ 1,230.00 ₪, מתוכו מע"מ 180.00 ₪'));
+  assert.ok(lines.includes('סה"כ 1,180.00 ₪, מתוכו מע"מ 180.00 ₪'));
   assert.ok(lines.includes('סה"כ 49.00 $'));
-  assert.ok(lines.includes('מאפיית <דמה> | — | 50.00 ₪ | לא נמצא סה"כ; קריאה לא ודאית'));
+  assert.ok(lines.includes('לבדיקה ידנית (לא בחבילה):'));
+  assert.ok(lines.includes('מאפיית <דמה> | — | 50.00 ₪ | לא נמצא סה"כ; קריאה לא ודאית | https://drive.google.com/file/d/r1/view'));
   assert.ok(lines.includes('הטיוטה לרואה החשבון (לא נשלחה): https://mail.google.com/mail/u/0/#drafts?compose=d1'));
   assert.ok(lines.includes('ה-PDF הממוזג (7 עמודים): https://drive.google.com/file/d/pdf1/view'));
   assert.ok(mail.body.includes('המייל הזה נשלח רק אליך.'));
@@ -62,6 +64,7 @@ test('the HTML report is right to left and escapes text from documents', () => {
   assert.ok(html.includes('מאפיית &lt;דמה&gt;'));
   assert.equal(html.includes('<דמה>'), false);
   assert.ok(html.includes('href="https://drive.google.com/file/d/pdf1/view"'));
+  assert.ok(html.includes('<a href="https://drive.google.com/file/d/r1/view">פתיחה</a>'));
 });
 
 test('mailboxes not collected yet are named, and an empty review list is left out', () => {

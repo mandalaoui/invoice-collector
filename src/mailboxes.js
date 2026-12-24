@@ -232,6 +232,8 @@ function runResultLines(run) {
  *   ?run=YYYY-MM   run that month now and answer with the result lines
  *   ?view=status   answer with the last run's result lines
  *   ?view=diagnose read only: diagnoseMyRun() lines, ending in PASS or FAIL
+ *   ?view=review[&month=YYYY-MM]   read only: the REVIEW files of the runner's
+ *                  pack (last run's month by default), one ITEM= line each
  *   ?set_extra=a@x,b@x   set the runner's own extra mailboxes (none clears)
  * @return {{kind: string, month: string, value?: string}} kind is run, status, set_extra, or page
  */
@@ -248,6 +250,10 @@ function webRequest(params) {
   var view = String(source.view || '').trim();
   if (view === 'status') return { kind: 'status', month: '' };
   if (view === 'diagnose') return { kind: 'diagnose', month: '' };
+  if (view === 'review') {
+    var asked = String(source.month || '').trim();
+    return { kind: 'review', month: /^\d{4}-\d{2}$/.test(asked) ? asked : '' };
+  }
   var month = String(source.month || '').trim();
   return { kind: 'page', month: /^\d{4}-\d{2}$/.test(month) ? month : '' };
 }
@@ -437,6 +443,13 @@ function doGet(e) {
     }
     return textOutput_(status);
   }
+  if (request.kind === 'review') {
+    try {
+      return textOutput_(myReviewItems(request.month));
+    } catch (error) {
+      return textOutput_(['STATUS=error', 'ERROR=' + String(error && error.message ? error.message : error).replace(/\s+/g, ' ')]);
+    }
+  }
   if (request.kind === 'diagnose') {
     try {
       var diagnosis = diagnoseMyRun();
@@ -499,11 +512,10 @@ function checkSharedAccess_() {
  * Run page: starts collecting `month` for this person. The page does not run
  * the batch itself: it schedules it, so every batch runs from a time trigger
  * with the full time limit. Returns the result lines.
- * The trigger (continueMonthlyJob) is made from the web app, so it runs the
- * deployment's version, not the project's latest code: the run log shows
- * it on "version 8" of the deployment. After a code change, update the
- * existing web app deployment to a new version (same link), or the page and
- * every batch keep running the old code.
+ * After a code change, update the existing web app deployment to a new
+ * version (same link), so the page serves the new code. The executions page
+ * labels every past run with the deployment's current version, so it does
+ * not show which code a run used.
  */
 function runMyMonth(month) {
   var text = String(month || '').trim();
@@ -552,6 +564,20 @@ function setMyExtraMailboxes(value) {
 /** Run page: the last run, to check on a run that continues in batches. */
 function myLastRun() {
   return runResultLines(lastRunView(readLastRun_(), Date.now()));
+}
+
+/**
+ * Read only. The REVIEW files of the runner's pack for a month (the last
+ * run's month when none is given): they are not in the merged PDF, and the
+ * skill goes through them with the runner.
+ * @return {string[]}
+ */
+function myReviewItems(month) {
+  var email = currentMailbox_();
+  var wanted = month || String((readLastRun_() || {}).month || '');
+  if (!/^\d{4}-\d{2}$/.test(wanted)) return ['STATUS=error', 'ERROR=no month: add &month=YYYY-MM'];
+  var rows = rowsForPack(rowsForMonth(readInvoiceRows(), wanted), packMailboxes(email, getConfig()));
+  return ['STATUS=ok', 'MONTH=' + wanted, 'MAILBOX=' + email].concat(reviewItemLines(summarizeMonth(rows).review));
 }
 
 /** Runs as the person who clicked. Checks access, makes the labels, turns on their monthly run. */

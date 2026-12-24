@@ -114,3 +114,26 @@ test('a currency with no total read has no total line', () => {
   assert.ok(mail.body.includes('סה"כ 25.00 ₪'));
   assert.equal(mail.body.includes('$'), false);
 });
+
+test('REVIEW files are not in the table: a marked block at the top lists them, with links, to decide and delete', () => {
+  const review = [
+    { vendor_name: 'מאפיית <דמה>', doc_date: '2026-11-07', total: 50, status: 'REVIEW', file_link: 'https://drive.google.com/file/d/r1/view' },
+    { vendor_name: '', doc_date: '', status: 'REVIEW', file_link: '' }
+  ];
+  const withReview = built({ summary: Object.assign({}, summary, { review }) });
+  const lines = withReview.body.split('\n');
+  assert.match(lines[0], /^\*\*\* לבדיקה שלך לפני השליחה: .*לא נכללו בחבילה\. .*מוחקים את הפסקה הזו לפני השליחה\.$/);
+  assert.equal(lines[1], '- מאפיית <דמה>, 07/11/2026: https://drive.google.com/file/d/r1/view');
+  assert.equal(lines[2], '- —');
+  assert.equal(lines[3], '***');
+  assert.equal(lines[5], 'שלום,');
+  // The table and the count are the pack only.
+  assert.equal(withReview.body.includes('3 מסמכים.'), true);
+  assert.equal(withReview.body.split('מאפיית <דמה>').length - 1, 2, 'once in the table (included), once in the block');
+  const html = withReview.htmlBody;
+  assert.ok(html.indexOf('background:#fff8e1') < html.indexOf('<p>שלום,</p>'));
+  assert.ok(html.includes('מאפיית &lt;דמה&gt;, 07/11/2026 – <a href="https://drive.google.com/file/d/r1/view">פתיחה</a>'));
+  // No REVIEW rows: no block.
+  assert.equal(built().body.startsWith('שלום,'), true);
+  assert.equal(built().htmlBody.includes('fff8e1'), false);
+});

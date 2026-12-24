@@ -266,8 +266,12 @@ function statusLabel_(row) {
   return text || 'BLANK';
 }
 
+/**
+ * Left out of the merged PDF, the draft's table and the totals. REVIEW and
+ * NEEDS_MANUAL wait for a person: they are listed apart (summary.review).
+ */
 function excludedFromPack_(status) {
-  return status === 'NOT_INVOICE' || status === 'DUPLICATE';
+  return status === 'NOT_INVOICE' || status === 'DUPLICATE' || isManualStatus_(status);
 }
 
 /**
@@ -312,8 +316,11 @@ function rowsForMonth(rows, month) {
 }
 
 /**
- * Totals and VAT skip NOT_INVOICE and DUPLICATE. Status counts include them.
- * @return {{documents: number, included: Array<Object>, excluded: Array<Object>, byStatus: Object, byCurrency: Object}}
+ * Totals and VAT skip NOT_INVOICE, DUPLICATE, REVIEW and NEEDS_MANUAL.
+ * Status counts include them. `review` lists the REVIEW and NEEDS_MANUAL
+ * rows (also in `excluded`): a person decides on them before they go to the
+ * accountant.
+ * @return {{documents: number, included: Array<Object>, excluded: Array<Object>, review: Array<Object>, byStatus: Object, byCurrency: Object}}
  */
 function summarizeMonth(rows) {
   var list = rows || [];
@@ -321,12 +328,14 @@ function summarizeMonth(rows) {
   var byCurrency = {};
   var included = [];
   var excluded = [];
+  var review = [];
   for (var i = 0; i < list.length; i++) {
     var row = list[i] || {};
     var status = statusLabel_(row);
     byStatus[status] = (byStatus[status] || 0) + 1;
     if (excludedFromPack_(status)) {
       excluded.push(row);
+      if (isManualStatus_(status)) review.push(row);
       continue;
     }
     included.push(row);
@@ -340,6 +349,7 @@ function summarizeMonth(rows) {
     documents: list.length,
     included: included,
     excluded: excluded,
+    review: review,
     byStatus: byStatus,
     byCurrency: byCurrency
   };
@@ -369,6 +379,33 @@ function runReportReason_(notes) {
     })
     .filter(Boolean)
     .join('; ');
+}
+
+/**
+ * The REVIEW files of a month for the skill, which goes through them with the
+ * runner one by one: REVIEW_COUNT=n, then one ITEM= line per file,
+ * "n | vendor | date | total | reason | link". Pure.
+ * @param {Array<Object>} review summarizeMonth(rows).review
+ * @return {string[]}
+ */
+function reviewItemLines(review) {
+  var list = review || [];
+  var lines = ['REVIEW_COUNT=' + list.length];
+  for (var i = 0; i < list.length; i++) {
+    var row = list[i] || {};
+    var cells = [
+      i + 1,
+      row.vendor_name || '—',
+      canonicalDate_(row.doc_date) || '—',
+      runReportMoney_(row.total, row.currency) || '—',
+      runReportReason_(row.notes) || '—',
+      row.file_link || '—'
+    ].map(function (cell) {
+      return String(cell).replace(/\s+/g, ' ').replace(/\|/g, '/').trim();
+    });
+    lines.push('ITEM=' + cells.join(' | '));
+  }
+  return lines;
 }
 
 function runReportMoney_(value, currency) {
@@ -419,14 +456,11 @@ function buildRunReportMail(input) {
     counts[box].all++;
     if (status === 'NOT_INVOICE') counts[box].notInvoice++;
     else if (status === 'DUPLICATE') counts[box].duplicate++;
-    else {
-      counts[box].pack++;
-      if (status !== 'OK') counts[box].review++;
-    }
+    else if (isManualStatus_(status)) counts[box].review++;
+    else counts[box].pack++;
   }
-  var review = summary.included.filter(function (row) {
-    return statusLabel_(row) !== 'OK';
-  });
+  // REVIEW rows are not in the pack: the runner decides on each one.
+  var review = summary.review;
   var totals = Object.keys(summary.byCurrency)
     .filter(function (code) {
       return summary.byCurrency[code].total !== 0;
@@ -445,18 +479,21 @@ function buildRunReportMail(input) {
   var extraLine = extras.length
     ? 'נכללו גם המסמכים שכבר נאספו מ: ' + extras.join(', ') + '.' + (missing.length ? ' עוד לא נאספו: ' + missing.join(', ') + '.' : '')
     : '';
-  var boxHead = ['תיבה', 'מסמכים', 'בחבילה', 'מתוכם לבדיקה', 'לא חשבונית', 'כפילות'];
+  var boxHead = ['תיבה', 'מסמכים', 'בחבילה', 'לבדיקה (לא בחבילה)', 'לא חשבונית', 'כפילות'];
   var boxRows = Object.keys(counts).map(function (box) {
     var c = counts[box];
     return [box, c.all, c.pack, c.review, c.notInvoice, c.duplicate];
   });
-  var reviewHead = ['ספק', 'מספר מסמך', 'סכום', 'למה לבדוק'];
+  var reviewHead = ['ספק', 'מספר מסמך', 'סכום', 'למה לבדוק', 'קובץ'];
+  var reviewLinks = [];
   var reviewRows = review.slice(0, 40).map(function (row) {
+    reviewLinks.push(String(row.file_link || ''));
     return [
       String(row.vendor_name || '—').replace(/\s+/g, ' ').slice(0, 50),
       String(row.doc_number || '—'),
       runReportMoney_(row.total, row.currency) || '—',
-      runReportReason_(row.notes) || '—'
+      runReportReason_(row.notes) || '—',
+      String(row.file_link || '—')
     ];
   });
   var links = [
@@ -468,8 +505,8 @@ function buildRunReportMail(input) {
     return link[1];
   });
   var opening =
-    'ההרצה של ' + label + ' הסתיימה. ' + summary.included.length + ' מסמכים בחבילה לרואה החשבון, מתוכם ' +
-    review.length + ' לבדיקה ידנית.';
+    'ההרצה של ' + label + ' הסתיימה. ' + summary.included.length + ' מסמכים בחבילה לרואה החשבון.' +
+    (review.length ? ' ' + review.length + ' מסמכים לבדיקה ידנית לא נכללו בחבילה: צריך להחליט על כל אחד.' : '');
   var closing = 'המייל הזה נשלח רק אליך. הטיוטה לרואה החשבון לא נשלחה: עוברים עליה ושולחים.';
 
   var text = ['שלום,', '', opening, '', 'מה נסרק:', scannedLine];
@@ -478,7 +515,7 @@ function buildRunReportMail(input) {
   for (i = 0; i < boxRows.length; i++) text.push(boxRows[i].join(' | '));
   if (totals.length) text.push('', totals.join('\n'));
   if (reviewRows.length) {
-    text.push('', 'לבדיקה ידנית:', reviewHead.join(' | '));
+    text.push('', 'לבדיקה ידנית (לא בחבילה):', reviewHead.join(' | '));
     for (i = 0; i < reviewRows.length; i++) text.push(reviewRows[i].join(' | '));
   }
   if (links.length) {
@@ -488,13 +525,17 @@ function buildRunReportMail(input) {
   text.push('', closing);
 
   var cell = 'border:1px solid #ccc;padding:4px 8px;text-align:right;';
-  function table(head, body) {
+  function table(head, body, links) {
     var out = ['<table dir="rtl" style="border-collapse:collapse;">'];
     out.push('<tr>' + head.map(function (h) {
       return '<th style="' + cell + 'background:#f3f3f3;">' + runReportEscape_(h) + '</th>';
     }).join('') + '</tr>');
     for (var r = 0; r < body.length; r++) {
-      out.push('<tr>' + body[r].map(function (v) {
+      out.push('<tr>' + body[r].map(function (v, c) {
+        // The last column of the review table is the file: a link.
+        if (links && c === body[r].length - 1) {
+          return '<td style="' + cell + '">' + (links[r] ? '<a href="' + runReportEscape_(links[r]) + '">פתיחה</a>' : '—') + '</td>';
+        }
         return '<td style="' + cell + '">' + runReportEscape_(v) + '</td>';
       }).join('') + '</tr>');
     }
@@ -510,7 +551,7 @@ function buildRunReportMail(input) {
   );
   html.push(table(boxHead, boxRows));
   for (i = 0; i < totals.length; i++) html.push('<p><b>' + runReportEscape_(totals[i]) + '</b></p>');
-  if (reviewRows.length) html.push('<h3>לבדיקה ידנית</h3>', table(reviewHead, reviewRows));
+  if (reviewRows.length) html.push('<h3>לבדיקה ידנית (לא בחבילה)</h3>', table(reviewHead, reviewRows, reviewLinks));
   if (links.length) {
     html.push('<h3>מה נוצר</h3><ul>');
     for (i = 0; i < links.length; i++) {
@@ -1783,6 +1824,7 @@ function writeAccuracyReport(invoices, answerKey) {
 
 if (typeof module !== 'undefined') {
   module.exports = {
+    reviewItemLines: reviewItemLines,
     writeComparisonGrid: writeComparisonGrid,
     ACCURACY_FIELDS: ACCURACY_FIELDS,
     fieldValuesEqual: fieldValuesEqual,

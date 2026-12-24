@@ -1,5 +1,5 @@
 /** Bump when extraction or coverage rules change so stored rows are rewritten. */
-var EXTRACT_VERSION = '11';
+var EXTRACT_VERSION = '12';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -1546,8 +1546,31 @@ function moneyClose_(left, right, tolerance) {
  * Order confirmation or subscription mail that never becomes an invoice.
  * @return {{status: string, notes: string}|null}
  */
+/** Words of a shop's order mail: not a tax document by themselves. */
+var ORDER_NOTICE_PHRASES_ = ['סיכום הזמנה', 'אישור הזמנה', 'הזמנה נקלטה', 'order summary', 'order confirmation', 'order received'];
+/** A tax document title with its number: חשבונית מס 1234, קבלה מס' 5678, Invoice #A-12. */
+var NUMBERED_TAX_TITLE_ =
+  /(חשבונית\s*מס(\s*\/?\s*קבלה)?|חשבונית|קבלה|tax\s+invoice|invoice|receipt)\s*(מס['׳"]?|מספר|no\.?|number|#)?\s*[:.]?\s*[A-Z0-9-]*\d{2,}/i;
+
+/**
+ * An order confirmation ("סיכום הזמנה", "הזמנה נקלטה, בהמתנה לאישור") is not
+ * an invoice, even when it mentions one ("חשבונית תישלח"). It stays one only
+ * with a numbered invoice or receipt title.
+ * @return {{status: string, notes: string}|null}
+ */
+function orderNotice_(text) {
+  var sample = String(text || '');
+  var hit = false;
+  for (var i = 0; i < ORDER_NOTICE_PHRASES_.length && !hit; i++) hit = phraseHits_(sample, ORDER_NOTICE_PHRASES_[i]);
+  if (!hit) return null;
+  if (NUMBERED_TAX_TITLE_.test(normalizeExtractText(sample))) return null;
+  return { status: 'NOT_INVOICE', notes: 'not an invoice: order confirmation without a numbered invoice or receipt' };
+}
+
 function noticeWithoutInvoice(text) {
   var sample = String(text || '');
+  var order = orderNotice_(sample);
+  if (order) return order;
   var notice =
     phraseHits_(sample, 'order confirmation') ||
     phraseHits_(sample, 'subscription') ||
@@ -1608,7 +1631,15 @@ function notInvoiceNotice(text, fields, config, source) {
     if (title && hasTotal) return null;
     return { status: 'NOT_INVOICE', notes: 'not an invoice: mail text without an invoice title and a total' };
   }
-  if (title) return null;
+  if (title) {
+    // A plan or a list can say "קבלה" (the reception room) or "חשבונית" in
+    // passing. An invoice also has a total or a document number.
+    var number = doc.doc_number != null && String(doc.doc_number).trim() !== '';
+    if (!hasTotal && !number) {
+      return { status: 'NOT_INVOICE', notes: 'not an invoice: an invoice word, but no total and no document number' };
+    }
+    return null;
+  }
   if (flat.length > LONG_DOCUMENT_CHARS) {
     return { status: 'NOT_INVOICE', notes: 'not an invoice: long document without an invoice title' };
   }
