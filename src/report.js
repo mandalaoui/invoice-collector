@@ -1476,11 +1476,53 @@ function writeMonthlySummary(rows, month) {
  * NOT_INVOICE and DUPLICATE rows are not copied.
  * @return {{fileId: string, url: string, pages: number, name: string, originals: Array<Object>}}
  */
+var MERGE_COPY_PREFIX = '__merge_copy_';
+
+/** A temporary copy the merge made (never an original: originals are not named so). */
+function isMergeCopyName(name) {
+  return String(name || '').indexOf(MERGE_COPY_PREFIX) === 0;
+}
+
+/**
+ * A merge that Apps Script stopped never reached its `finally`, so its
+ * temporary copies stayed in the month folder. Trashes them; an original
+ * (any file in `keepIds`) is never touched. Returns how many it trashed.
+ */
+function trashLeftoverMergeCopies_(folder, keepIds) {
+  var keep = {};
+  for (var k = 0; k < (keepIds || []).length; k++) keep[String(keepIds[k])] = true;
+  var files;
+  try {
+    files = folder.searchFiles('title contains "' + MERGE_COPY_PREFIX + '" and trashed = false');
+  } catch (ignore) {
+    files = folder.getFiles();
+  }
+  var trashed = 0;
+  while (files.hasNext()) {
+    var file = files.next();
+    if (!isMergeCopyName(file.getName()) || keep[String(file.getId())]) continue;
+    try {
+      file.setTrashed(true);
+      trashed++;
+    } catch (ignore) {
+      // Another person's copy in the shared folder: they can trash it.
+    }
+  }
+  return trashed;
+}
+
 function createMergedInvoicePdf(rows, month, options) {
   var folderId = getConfig().invoices_folder_id;
   if (!folderId) throw new Error('invoices_folder_id is empty');
   var folder = ensureMonthFolder(folderId, month);
   var selected = selectMergeFiles(rowsForMonth(rows, month));
+  var keepIds = [];
+  for (var s = 0; s < selected.length; s++) keepIds.push(selected[s].id);
+  try {
+    trashLeftoverMergeCopies_(folder, keepIds);
+  } catch (ignore) {
+    // Tidying only; never a reason to fail the pack.
+  }
   var copies = [];
   var before = [];
   try {
@@ -1490,13 +1532,14 @@ function createMergedInvoicePdf(rows, month, options) {
     var i;
     for (i = 0; i < selected.length; i++) {
       var original = DriveApp.getFileById(selected[i].id);
+      if (typeof noteRunStep_ === 'function') noteRunStep_('pack: merged pdf', { file: original.getName() });
       before.push({
         id: original.getId(),
         name: original.getName(),
         size: original.getSize(),
         updated: original.getLastUpdated().getTime()
       });
-      var copy = original.makeCopy('__merge_copy_' + original.getName(), folder);
+      var copy = original.makeCopy(MERGE_COPY_PREFIX + original.getName(), folder);
       copies.push(copy);
       names.push(original.getName());
       try {
@@ -1649,6 +1692,8 @@ if (typeof module !== 'undefined') {
     buildRunReportMail: buildRunReportMail,
     rowsForMonth: rowsForMonth,
     sourcesForMonthReset: sourcesForMonthReset,
+    isMergeCopyName: isMergeCopyName,
+    trashLeftoverMergeCopies_: trashLeftoverMergeCopies_,
     summaryGrid: summaryGrid,
     withMonthlySummary: withMonthlySummary,
     driveIdFromLink: driveIdFromLink,

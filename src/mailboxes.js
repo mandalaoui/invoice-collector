@@ -214,6 +214,8 @@ function runResultLines(run) {
     ['PDF_URL', source.pdfUrl],
     ['MISSING', (source.missing || []).join(', ')],
     ['ERROR', source.error],
+    ['STEP', source.step],
+    ['FIX', source.fix],
     ['AT', source.at]
   ];
   for (var i = 0; i < keys.length; i++) {
@@ -229,6 +231,7 @@ function runResultLines(run) {
  * a browser tool cannot read, so the skill uses the plain-text forms:
  *   ?run=YYYY-MM   run that month now and answer with the result lines
  *   ?view=status   answer with the last run's result lines
+ *   ?view=diagnose read only: diagnoseMyRun() lines, ending in PASS or FAIL
  *   ?set_extra=a@x,b@x   set the runner's own extra mailboxes (none clears)
  * @return {{kind: string, month: string, value?: string}} kind is run, status, set_extra, or page
  */
@@ -242,7 +245,9 @@ function webRequest(params) {
     if (!/^\d{4}-\d{2}$/.test(run)) return { kind: 'bad', month: run };
     return { kind: 'run', month: run };
   }
-  if (String(source.view || '').trim() === 'status') return { kind: 'status', month: '' };
+  var view = String(source.view || '').trim();
+  if (view === 'status') return { kind: 'status', month: '' };
+  if (view === 'diagnose') return { kind: 'diagnose', month: '' };
   var month = String(source.month || '').trim();
   return { kind: 'page', month: /^\d{4}-\d{2}$/.test(month) ? month : '' };
 }
@@ -432,6 +437,14 @@ function doGet(e) {
     }
     return textOutput_(status);
   }
+  if (request.kind === 'diagnose') {
+    try {
+      var diagnosis = diagnoseMyRun();
+      return textOutput_(['DIAGNOSE=' + diagnosis.result].concat(diagnosis.lines));
+    } catch (error) {
+      return textOutput_(['DIAGNOSE=FAIL', 'ERROR=' + String(error && error.message ? error.message : error).replace(/\s+/g, ' ')]);
+    }
+  }
   if (request.kind === 'set_extra') {
     try {
       return textOutput_(setMyExtraMailboxes(request.value));
@@ -443,7 +456,11 @@ function doGet(e) {
     try {
       return textOutput_(runMyMonth(request.month));
     } catch (error) {
-      return textOutput_(runResultLines({ status: 'error', month: request.month, mailbox: email, error: error && error.message ? error.message : error }));
+      var runError = String(error && error.message ? error.message : error);
+      var runHint = errorFixHint(runError);
+      return textOutput_(
+        runResultLines({ status: 'error', month: request.month, mailbox: email, error: runError, fix: runHint.text + ' (TROUBLESHOOT: ' + runHint.id + ')' })
+      );
     }
   }
   var config = null;
@@ -497,11 +514,12 @@ function runMyMonth(month) {
       writeLastRun_({ status: 'error', month: text, mailbox: currentMailbox_(), error: String(error && error.message ? error.message : error) })
     );
   }
+  var switched = switchedMonthNote(readMonthlyProgress_(), text);
   queueMonthProgress_(text);
   scheduleContinueRun_(CONTINUE_DELAY_MS);
-  return runResultLines(
-    writeLastRun_({ status: 'partial', month: text, mailbox: currentMailbox_(), note: 'the first batch starts within a minute or two' })
-  );
+  var note = 'the first batch starts within a minute or two';
+  if (switched) note = 'WARNING: ' + switched + '. ' + note;
+  return runResultLines(writeLastRun_({ status: 'partial', month: text, mailbox: currentMailbox_(), note: note }));
 }
 
 /**

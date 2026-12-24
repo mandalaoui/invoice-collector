@@ -11,6 +11,8 @@ global.mergedPdfName = report.mergedPdfName;
 global.invoiceSourceId = sheet.invoiceSourceId;
 global.linkSourceKey = drive.linkSourceKey;
 const mailboxes = require('../src/mailboxes.js');
+// Apps Script shares one scope: main.js calls diagnose.js as globals.
+Object.assign(global, require('../src/diagnose.js'));
 const main = require('../src/main.js');
 
 const office = config.getConfig([
@@ -167,7 +169,7 @@ test('every run collects and publishes for the runner; nothing waits on an owner
   const run = source.slice(source.indexOf('function runMonthlyJobLocked_'), source.indexOf('function publishMonth_'));
   assert.match(run, /collectClientMonth\(config/);
   assert.match(run, /packMailboxes\(me, config\)/);
-  assert.match(run, /sendOwnerError_\(error, month, me \|\| config\.owner_email\)/);
+  assert.match(run, /sendOwnerError_\(error, month, me \|\| config\.owner_email, described\)/);
   assert.equal(/owner_email\)\s*\{|role\.|waiting/.test(run), false);
   const publish = source.slice(source.indexOf('function publishMonth_'), source.indexOf('function buildOwnerErrorMail'));
   assert.match(publish, /rowsForPack\(/);

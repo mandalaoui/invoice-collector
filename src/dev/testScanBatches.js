@@ -75,6 +75,21 @@ function testScanBatches() {
     var capped = cappedQueriesNote(searched.capped);
     if (capped) Logger.log('testScanBatches %s', capped);
     scanCheck_(results, 'no query stopped at the thread limit', !capped, capped || CLIENT_SEARCH_MAX_THREADS + ' threads a query');
+
+    // Read only: counts merge copies a stopped pack left; the next pack trashes them.
+    scanCheck_(results, 'a run of another month is named', /2026-10 was still running \(3 messages left\)/.test(switchedMonthNote({ month: '2026-10', remaining: 3 }, '2026-11')));
+    if (config.invoices_folder_id) {
+      try {
+        var leftover = 0;
+        var copies = ensureMonthFolder(config.invoices_folder_id, plan.month).searchFiles(
+          'title contains "__merge_copy_" and trashed = false'
+        );
+        while (copies.hasNext()) if (isMergeCopyName(copies.next().getName())) leftover++;
+        Logger.log('testScanBatches leftover merge copies in %s: %s (the next pack moves them to the trash)', plan.month, leftover);
+      } catch (folderError) {
+        Logger.log('testScanBatches merge copies not counted: %s', folderError && folderError.message ? folderError.message : folderError);
+      }
+    }
     scanCheck_(
       results,
       'light scan leaves most of the budget',

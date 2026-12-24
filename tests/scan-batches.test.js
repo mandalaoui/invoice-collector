@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const gmail = require('../src/gmail.js');
+const diagnose = require('../src/diagnose.js');
 const drive = require('../src/drive.js');
 const sheet = require('../src/sheet.js');
 const ocr = require('../src/ocr.js');
@@ -148,7 +149,7 @@ function fakeMailbox(count) {
 function withFakeServices(count, run, shape) {
   const names = [
     'Session', 'PropertiesService', 'currentMailbox_', 'readInvoiceRows', 'readClientMessages', 'readClientMessage_',
-    'gmailFailureIsPassing', 'cappedQueriesNote',
+    'gmailFailureIsPassing', 'cappedQueriesNote', 'noteRunStep_',
     'responsesForMessage_', 'noticeWithoutInvoice', 'notInvoiceNotice', 'buildCollectQueries', 'partitionCollectMessages',
     'formatRunCoverage', 'resolveCollectMonth', 'buildCollectWork', 'messageIdFromSource', 'staleMessageIds',
     'messageVersionStale', 'sourcesForMessage', 'runShouldStop', 'RUN_TIME_BUDGET_MS', 'EXTRACT_VERSION',
@@ -198,6 +199,7 @@ function withFakeServices(count, run, shape) {
     },
     gmailFailureIsPassing: gmail.gmailFailureIsPassing,
     cappedQueriesNote: gmail.cappedQueriesNote,
+    noteRunStep_: diagnose.noteRunStep_,
     responsesForMessage_: () => ({}),
     noticeWithoutInvoice: () => null,
     notInvoiceNotice: () => null,

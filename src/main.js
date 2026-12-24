@@ -349,6 +349,7 @@ function collectClientMonth(config, limit) {
   var zone = Session.getScriptTimeZone() || 'Asia/Jerusalem';
   var mailbox = currentMailbox_();
   var existing = readInvoiceRows();
+  noteRunStep_('scan');
   var searched = readClientMessages(plan.queries, zone, { processedLabel: source.processed_label, month: plan.month });
   var partitioned = partitionCollectMessages(searched.messages, {
     month: plan.month,
@@ -385,6 +386,7 @@ function collectClientMonth(config, limit) {
       if (read > 0 && runShouldStop(startedAt, Date.now(), budgetMs, 0, 0) === 'time') break;
       var message = null;
       var readError = null;
+      noteRunStep_('read message', { message: pending[i].id, date: pending[i].dateYmd });
       try {
         message = readClientMessage_(pending[i].id, zone);
       } catch (error) {
@@ -454,6 +456,7 @@ function collectClientMonth(config, limit) {
               written++;
               continue;
             }
+            noteRunStep_('save file', { message: message.id, date: pending[i].dateYmd, file: item.originalName || item.source });
             try {
               var stored = storeClientPlan_(item, plan.month, settings, existing, folder, source, mailbox);
             } catch (error) {
@@ -491,6 +494,7 @@ function collectClientMonth(config, limit) {
     if (unsaved) writeCollectDone_(done);
   }
   var workedAt = Date.now();
+  noteRunStep_('label threads');
   var storedIds = storedMessageIds_(existing);
   var threadIds = threadsDoneToLabel(partitioned.kept, done, storedIds, touched, source.processed_label);
   if (threadIds.length) labelClientThreads(threadIds, source.processed_label || 'invoices/processed');
@@ -643,9 +647,12 @@ function markKilledRunLogRows_(skipRow, mailbox) {
   var mine = 0;
   for (var i = 0; i < rows.length; i++) {
     var sheetRow = rows[i] - 2 + first;
-    sheet.getRange(sheetRow, 7).setValue('stopped by the Apps Script 6-minute limit; the next batch continued');
+    var owner = String(values[rows[i] - 1][10] || '');
+    // The breadcrumb that batch left before each step, if it is that row's.
+    var step = readRunStep_(owner);
+    sheet.getRange(sheetRow, 7).setValue(killedRowNote(step && Number(step.row) === sheetRow ? step : null));
     sheet.getRange(sheetRow, 8).setValue('killed');
-    if (String(values[rows[i] - 1][10] || '').toLowerCase() === String(mailbox || '').toLowerCase()) mine++;
+    if (owner.toLowerCase() === String(mailbox || '').toLowerCase()) mine++;
   }
   return mine;
 }
@@ -776,6 +783,19 @@ function secondsSince_(ms) {
   return Math.round((Date.now() - ms) / 1000) + 's';
 }
 
+/**
+ * When `month` replaces another month whose batches were still running
+ * (MONTHLY_PROGRESS is cleared when a month ends or fails), that month stops
+ * here. Says so, with what was left, so it is not lost quietly.
+ * @return {string} empty when nothing is replaced
+ */
+function switchedMonthNote(previous, month) {
+  if (!previous || !previous.month || previous.month === month) return '';
+  var left = Number(previous.remaining);
+  var count = isFinite(left) && left < 1e9 ? left + ' messages left' : 'not finished';
+  return previous.month + ' was still running (' + count + ') and stopped; run ' + previous.month + ' again to finish it';
+}
+
 /** Remembers `month` for continueMonthlyJob, keeping its progress if it is the same month. */
 function queueMonthProgress_(month) {
   var previous = readMonthlyProgress_();
@@ -802,10 +822,10 @@ function newRunLogEntry_(config, mailbox) {
 }
 
 /** Writes `error` to the run's RunLog row, or adds the row when the run failed before writing it. */
-function failRunLog_(logRow, entry, error) {
-  var message = error && error.message ? String(error.message) : String(error);
+function failRunLog_(logRow, entry, error, described) {
+  var details = described || describeRunError(error, null);
   entry.finishedAt = new Date();
-  entry.errors = message.slice(0, 500);
+  entry.errors = details.cell;
   entry.status = 'error';
   try {
     if (logRow) updateRunLog_(logRow, entry);
@@ -838,7 +858,12 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
     } catch (ignore) {
       // Only a label on old rows; never a reason to stop the batch.
     }
+    // After the killed rows read the breadcrumbs that stopped batches left.
+    beginRunSteps_(logRow, me, startedMs);
     var previous = readMonthlyProgress_();
+    // The monthly trigger can start the next month while another one runs.
+    var switched = switchedMonthNote(previous, month);
+    if (switched) entry.coverage = switched;
     var start = startBatchProgress(previous, month, EXTRACT_VERSION);
     if (start.error) throw new Error(start.error);
     // Before any work: if Apps Script stops this run, the chain still goes on.
@@ -850,7 +875,7 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
       startedAt: startedMs
     });
     entry.messages = collected.messages || 0;
-    entry.coverage = collected.coverage || '';
+    entry.coverage = (switched ? switched + '; ' : '') + (collected.coverage || '');
     var state = monthlyRunState(collected, previous, month, EXTRACT_VERSION);
     if (state === 'stuck') {
       throw new Error('no progress: ' + collected.remaining + ' messages are still left for ' + month);
@@ -901,12 +926,14 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
     var missing = missingMailboxes(mailboxes.slice(1), states, month);
     if (missing.length) entry.coverage += '; not collected by their owners yet: ' + missing.join(', ');
     var packStarted = Date.now();
+    noteRunStep_('pack');
     var result = publishMonth_(config, month, { scanned: collected.scanned || 0 }, mailboxes);
     entry.coverage += '; pack ' + secondsSince_(packStarted);
     // Only now: a pack run that Apps Script stops is tried again by the safety
     // trigger; once the pack is made, the chain ends (and the report is not sent twice).
     writeMonthlyProgress_(null);
     removeContinueTriggers_();
+    noteRunStep_('run report mail');
     var reportNote = sendRunReport_(me, config, month, collected.scanned || 0, mailboxes, missing, result);
     if (reportNote) entry.coverage += '; ' + reportNote;
     delete result.packRows;
@@ -930,7 +957,9 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
     return result;
   } catch (error) {
     config = config || {};
-    failRunLog_(logRow, entry || newRunLogEntry_(config, me), error);
+    // Where it was, what to do, and the place in the code: RunLog, the run page and the note.
+    var described = describeRunError(error, currentRunStep_());
+    failRunLog_(logRow, entry || newRunLogEntry_(config, me), error, described);
     try {
       // A failed chain starts over on the next run instead of looking stuck.
       writeMonthlyProgress_(null);
@@ -938,7 +967,9 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
         status: 'error',
         month: month,
         mailbox: me,
-        error: String(error && error.message ? error.message : error).slice(0, 300)
+        error: described.message.slice(0, 300),
+        step: described.where,
+        fix: described.fix
       });
     } catch (ignore) {}
     try {
@@ -946,8 +977,11 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
       removeContinueTriggers_();
     } catch (ignore) {}
     // The failure note goes to the person whose run failed.
-    sendOwnerError_(error, month, me || config.owner_email);
+    sendOwnerError_(error, month, me || config.owner_email, described);
     throw error;
+  } finally {
+    // Ended or failed: the breadcrumb is only for a batch Apps Script stops.
+    endRunSteps_();
   }
 }
 
@@ -957,10 +991,13 @@ function publishMonth_(config, month, collected, mailboxes) {
   if (!invoices.length) throw noInvoicesError_(month, collected);
   var answers = rowsForMonth(readAnswerKeyRows(), month);
   if (answers.length) writeAccuracyReport(invoices, answers);
+  noteRunStep_('pack: summary');
   var summary = writeMonthlySummary(invoices, month);
+  noteRunStep_('pack: merged pdf');
   var pdf = createMergedInvoicePdf(invoices, month, { name: mergedPdfNameFor(month, me) });
   var folder = ensureMonthFolder(config.invoices_folder_id, month);
   var sheetUrl = openCollectorSpreadsheet_().getUrl();
+  noteRunStep_('pack: draft');
   var saved = draftMonthlyPack(summary, month, {
     folderUrl: folder.getUrl(),
     sheetUrl: sheetUrl,
@@ -994,12 +1031,14 @@ function publishMonth_(config, month, collected, mailboxes) {
   };
 }
 
-function buildOwnerErrorMail(error, month) {
+function buildOwnerErrorMail(error, month, described) {
   var message = error && error.message ? String(error.message) : String(error || 'unknown error');
-  return {
-    subject: 'Invoice Collector failed' + (month ? ' ' + month : ''),
-    body: 'The monthly run failed.\n\n' + message.slice(0, 500) + '\n'
-  };
+  var body = 'The monthly run failed.\n\n' + message.slice(0, 500) + '\n';
+  if (described) {
+    body += '\nWhere: ' + described.where + '\nWhat to do: ' + described.fix + '\n';
+    if (described.stack) body += '\nFor Omer: ' + described.stack + '\n';
+  }
+  return { subject: 'Invoice Collector failed' + (month ? ' ' + month : ''), body: body };
 }
 
 function ownerErrorRecipient(ownerEmail) {
@@ -1039,10 +1078,10 @@ function sendRunReport_(me, config, month, scanned, mailboxes, missing, result) 
 }
 
 /** Sends the failure note to one address. No copy, no attachment. */
-function sendOwnerError_(error, month, ownerEmail) {
+function sendOwnerError_(error, month, ownerEmail, described) {
   var to = ownerErrorRecipient(ownerEmail);
   if (!to) return { sent: false, to: '' };
-  var mail = buildOwnerErrorMail(error, month);
+  var mail = buildOwnerErrorMail(error, month, described);
   GmailApp.sendEmail(to, mail.subject, mail.body);
   return { sent: true, to: to };
 }
@@ -1085,7 +1124,9 @@ if (typeof module !== 'undefined') {
     sameProgressVersion: sameProgressVersion,
     startBatchProgress: startBatchProgress,
     killedRunLogRows: killedRunLogRows,
+    markKilledRunLogRows_: markKilledRunLogRows_,
     runningLastRun: runningLastRun,
+    switchedMonthNote: switchedMonthNote,
     UNFINISHED_LIMIT: UNFINISHED_LIMIT,
     SAFETY_CONTINUE_MS: SAFETY_CONTINUE_MS,
     collectDoneState: collectDoneState,

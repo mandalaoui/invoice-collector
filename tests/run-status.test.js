@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+// Apps Script shares one scope: main.js calls diagnose.js as globals.
+Object.assign(global, require('../src/diagnose.js'));
 const main = require('../src/main.js');
 const mailboxes = require('../src/mailboxes.js');
 
