@@ -148,3 +148,27 @@ test('typed fields are checked, and only what changed is written', () => {
   assert.throws(() => change({ doc_date: '2026-10-03' }), /ייצא מהחבילה/);
   assert.throws(() => change({ doc_date: '2026-11-31' }), /תאריך לא תקין/);
 });
+
+test('the list for Claude holds only the runner\'s own files with no vendor, date or total, and no values', () => {
+  const full = { vendor_name: 'דמה', doc_date: '2026-11-03', total: 5 };
+  const items = review.reviewPageItems([
+    { source: 'a#0', mailbox: ME, status: 'OK', auto_status: '1:OK', vendor_name: 'ספק סודי', file_link: link('fa') },
+    { source: 'b#0', mailbox: ME, status: 'REVIEW', ...full, file_link: link('fb') },
+    { source: 'c#0', mailbox: BAR, status: 'REVIEW', file_link: link('fc') },
+    { source: 'd#0', mailbox: ME, status: 'NOT_INVOICE', auto_status: '1:REVIEW', file_link: link('fd') },
+    { source: 'e#0', mailbox: ME, status: 'REVIEW', file_link: '' }
+  ], ME);
+  assert.deepEqual(review.missingItemLines(items), [
+    'MISSING_COUNT=1', 'NO_FILE=1', 'ITEM=1 | a#0 | doc_date,doc_number,total,vat_amount | ' + link('fa')
+  ]);
+  assert.deepEqual(mailboxes.webRequest({ view: 'missing', month: '2026-11' }), { kind: 'missing', month: '2026-11' });
+});
+
+test('typed suggestions are checked, and a wrong value is dropped and named', () => {
+  const parse = (text) => review.parseSuggestions(text, '2026-11');
+  assert.deepEqual(parse('a#0 | דמה בע"מ | 2026-11-03 | 20417 | ₪1,180.00 | 180 | ILS\n\nb#0||||12.5'), [
+    { source: 'a#0', fields: { vendor_name: 'דמה בע"מ', doc_date: '2026-11-03', doc_number: '20417', total: '1180.00', vat_amount: '180', currency: 'ILS' }, dropped: [] },
+    { source: 'b#0', fields: { total: '12.5' }, dropped: [] }
+  ]);
+  assert.deepEqual(parse('a#0 | | 2026-10-03 | | about 5 | | NIS'), [{ source: 'a#0', fields: {}, dropped: ['תאריך 2026-10-03', 'סה"כ about 5'] }]);
+});

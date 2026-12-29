@@ -21,12 +21,14 @@ function testReviewPage() {
     var me = currentMailbox_();
     var made = [
       { source: 't1#0', mailbox: me, status: 'REVIEW', auto_status: CLASSIFY_VERSION + ':REVIEW', file_link: 'https://drive.google.com/file/d/x1/view' },
-      { source: 't2#0', mailbox: me, status: 'OK', auto_status: CLASSIFY_VERSION + ':OK' },
+      { source: 't2#0', mailbox: me, status: 'OK', auto_status: CLASSIFY_VERSION + ':OK', doc_date: '2026-11-03', total: 10 },
+      { source: 't4#0', mailbox: me, status: 'OK', auto_status: CLASSIFY_VERSION + ':OK', doc_date: '2026-11-03', total: '' },
       { source: 't3#0', mailbox: 'someone.else@example.com', status: 'REVIEW', auto_status: '' }
     ];
     var items = reviewPageItems(made, me);
-    reviewPageCheck_(results, 'a file waiting for review gets a card, one read fine does not', items.length === 2 && items[0].source === 't1#0');
-    reviewPageCheck_(results, 'another mailbox has no buttons', items[1].editable === false);
+    reviewPageCheck_(results, 'a file waiting for review gets a card, one read fine does not', items.length === 3 && items[0].source === 't1#0');
+    reviewPageCheck_(results, 'another mailbox has no buttons', items[2].editable === false);
+    reviewPageCheck_(results, 'an invoice with no total waits for it', items[1].source === 't4#0' && items[1].decision === 'review');
     var change = reviewDecisionChange(made[0], 'invoice', me, CLASSIFY_VERSION);
     reviewPageCheck_(results, 'a decision changes the status only', change.status === 'OK' && change.auto_status === made[0].auto_status);
 

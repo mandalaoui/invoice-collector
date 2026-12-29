@@ -188,6 +188,67 @@ function reviewDecisionChange(row, decision, me, version) {
   };
 }
 
+/**
+ * The runner's own files with no vendor, date or total, for the skill, where
+ * Claude reads the file and suggests what is missing: one line per file,
+ * "n | id | missing fields | link". It holds no value read from a file. Pure.
+ * @param {Array<Object>} items reviewPageItems(...)
+ * @return {string[]}
+ */
+function missingItemLines(items) {
+  var lines = [];
+  var noFile = 0;
+  (items || []).forEach(function (item) {
+    if (!item.editable || item.decision === 'not_invoice') return;
+    var fields = item.fields || {};
+    if (fields.vendor_name && fields.doc_date && fields.total) return;
+    if (!item.fileId) {
+      noFile++;
+      return;
+    }
+    var missing = ['vendor_name', 'doc_date', 'doc_number', 'total', 'vat_amount'].filter(function (key) {
+      return !fields[key];
+    });
+    lines.push('ITEM=' + [lines.length + 1, item.source, missing.join(','), item.link].join(' | '));
+  });
+  return ['MISSING_COUNT=' + lines.length, 'NO_FILE=' + noFile].concat(lines);
+}
+
+/**
+ * Claude's suggestions as pasted on the page by the runner, one file per line:
+ * "id | vendor | YYYY-MM-DD | number | total | vat | currency"; an empty cell
+ * suggests nothing. A value that does not check is dropped and named. Runs in
+ * the page (its source is put in the page's script), so it uses no other
+ * function. Pure.
+ * @return {Array<{source: string, fields: Object, dropped: string[]}>}
+ */
+function parseSuggestions(text, month) {
+  var out = [];
+  String(text || '').split(/\r?\n/).forEach(function (line) {
+    var cells = line.split('|').map(function (cell) {
+      return cell.replace(/\s+/g, ' ').trim();
+    });
+    if (!cells[0]) return;
+    var fields = {};
+    var dropped = [];
+    if (cells[1]) fields.vendor_name = cells[1].slice(0, 120);
+    if (cells[2]) {
+      if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(cells[2]) && cells[2].slice(0, 7) === month) fields.doc_date = cells[2];
+      else dropped.push('תאריך ' + cells[2]);
+    }
+    if (cells[3]) fields.doc_number = cells[3].slice(0, 120);
+    [['total', cells[4], 'סה"כ'], ['vat_amount', cells[5], 'מע"מ']].forEach(function (money) {
+      if (!money[1]) return;
+      var value = money[1].replace(/[\s,₪$€£]/g, '');
+      if (/^-?\d+(\.\d{1,2})?$/.test(value)) fields[money[0]] = value;
+      else dropped.push(money[2] + ' ' + money[1]);
+    });
+    if (/^(ILS|USD|EUR|GBP)$/.test(cells[6] || '')) fields.currency = cells[6];
+    out.push({ source: cells[0], fields: fields, dropped: dropped });
+  });
+  return out;
+}
+
 /** Whether every card the runner can decide is decided. */
 function reviewAllDecided(items) {
   var mine = (items || []).filter(function (item) {
@@ -241,7 +302,8 @@ function reviewPageHtml(info) {
     'button{font:inherit;padding:8px 14px;margin:4px 0 4px 8px;border:1px solid #999;border-radius:6px;background:#fff;cursor:pointer}' +
     'button.on{color:#fff}button.invoice.on{background:#43a047;border-color:#43a047}' +
     'button.not_invoice.on{background:#757575;border-color:#757575}button.review.on{background:#e0a800;border-color:#e0a800}' +
-    '.f{display:block;margin:0 0 8px}.f span{color:#666;font-size:13px;display:block}.f em{color:#2e7d32;font-style:normal}' +
+    '.f{display:block;margin:0 0 8px}.f span{color:#666;font-size:13px;display:block}.f em{color:#2e7d32;font-style:normal}.f em.ai{color:#6a1b9a;font-weight:bold}' +
+    '#suggest{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px 16px;margin:0 0 16px}#suggest textarea{box-sizing:border-box;width:100%;height:90px;font:13px monospace}' +
     '.f input,.f select{font:inherit;box-sizing:border-box;width:100%;padding:6px 8px;border:1px solid #999;border-radius:4px;background:#fff}' +
     '.f.miss input{border-color:#c62828;background:#fff5f5}.pick{padding:3px 8px;margin:0 0 4px 4px;font-size:14px}' +
     '.state.bad{color:#b71c1c;font-weight:bold}' +
@@ -259,7 +321,9 @@ function reviewPageHtml(info) {
     head +
     '<header><h1>בדיקת מסמכים ל-<span dir="ltr">' + reviewEscape_(source.month || '') + '</span></h1>' +
     '<div>החשבון: <b dir="ltr">' + email + '</b>. <span id="count"></span></div></header>' +
-    '<main><div id="pack"></div><div id="cards"></div></main>' +
+    '<main><div id="pack"></div><details id="suggest"><summary>הצעות של Claude לשדות חסרים</summary>' +
+    '<p>מדביקים כאן את השורות ש-Claude נתן בשיחה, שורה לכל מסמך. ההצעות ממלאות רק שדות ריקים ולא נשמרות, עד שמשווים לקובץ ולוחצים "חשבונית".</p>' +
+    '<textarea id="lines" dir="ltr" spellcheck="false"></textarea><br><button type="button" id="fill">מלא את ההצעות בכרטיסים</button><p id="filled"></p></details><div id="cards"></div></main>' +
     '<script>var DATA=' + reviewJson_({ month: source.month || '', items: source.items || [] }) + ';' +
     reviewPageScript_() +
     '</script></body></html>'
@@ -305,6 +369,14 @@ function reviewPageScript_() {
     'function sent(c){var o={};Array.prototype.forEach.call(c.querySelectorAll("input,select"),function(n){o[n.name]=n.value;});return o;}',
     'function say(c,text){var s=c.querySelector(".state");s.className="state bad";s.textContent=text;}',
     'function warnings(item,v){var w=[];if(!item.fileId)w.push("לא נשמר קובץ, ולכן לא יהיה לו עמוד ב-PDF");if(!v.doc_date)w.push("אין תאריך");return w.join(", ");}',
+    parseSuggestions.toString(),
+    'function fillSuggestions(){var n=0,off=0;parseSuggestions(document.getElementById("lines").value,DATA.month).forEach(function(s){',
+    ' var item=mine().filter(function(i){return i.source===s.source;})[0];var c=item&&document.getElementById("c_"+item.source);if(!c){off++;return;}',
+    ' var filled=false;["vendor_name","doc_date","doc_number","total","vat_amount"].forEach(function(k){var i=c.querySelector("input[name="+k+"]");if(!s.fields[k]||i.value.trim())return;',
+    '  i.value=s.fields[k];i.oninput();filled=true;i.parentNode.querySelector("span").appendChild(el("em",{"class":"ai"}," · הוצע על ידי Claude, להשוות לקובץ"));',
+    '  if(k==="total"&&s.fields.currency)c.querySelector("select[name=currency]").value=s.fields.currency;});',
+    ' if(filled)n++;if(s.dropped.length)say(c,"Claude קרא ערך שלא הוכנס: "+s.dropped.join(", "));});',
+    ' document.getElementById("filled").textContent="הצעות מולאו ב-"+n+" מסמכים"+(off?". "+off+" שורות לא התאימו לכרטיס":"")+". שום דבר עוד לא נשמר.";}',
     'function paint(item,c){c.className="card"+(item.decision==="invoice"?" done":item.decision==="not_invoice"?" not":"");',
     ' Array.prototype.forEach.call(c.querySelectorAll("button[data-d]"),function(b){b.classList.toggle("on",b.dataset.d===item.decision);});',
     ' var s=c.querySelector(".state");s.className="state";s.textContent=item.editable?DONE[item.decision]||"":"";}',
@@ -321,7 +393,8 @@ function reviewPageScript_() {
     ' google.script.run.withSuccessHandler(function(r){updating=false;updated=!!(r&&r.ok);',
     '  drawPack(r&&r.ok?"החבילה עודכנה: "+r.documents+" מסמכים בחבילה"+(r.review?", "+r.review+" עדיין לבדיקה":"")+(r.noTotal?". שימו לב: "+r.noTotal+" מסמכים בחבילה בלי סה\\"כ, והם נספרים כ-0":"")+". הטיוטה לא נשלחה.":(r&&r.message)||"החבילה לא עודכנה.",r&&r.ok?[["הטיוטה ב-Gmail",r.draftUrl],["ה-PDF הממוזג",r.pdfUrl]]:[]);})',
     ' .withFailureHandler(function(e){updating=false;drawPack("החבילה לא עודכנה: "+(e&&e.message?e.message:e));}).updateMyPack(DATA.month);}',
-    'var list=document.getElementById("cards");DATA.items.forEach(function(i){list.appendChild(card(i));});drawCount();drawPack();'
+    'var list=document.getElementById("cards");DATA.items.forEach(function(i){list.appendChild(card(i));});drawCount();drawPack();',
+    'document.getElementById("fill").onclick=fillSuggestions;if(!mine().length)document.getElementById("suggest").style.display="none";'
   ].join('\n');
 }
 
@@ -371,6 +444,16 @@ function reviewHelp_(month) {
     var fill = fillEmptyFields([row], settings, function () { return text; }, function () { return true; })[0];
     return { fields: fill ? fill.fields : {}, choices: amountChoices(documentTextOf_(row.source, text, settings) || '') };
   };
+}
+
+/** ?view=missing: the runner's own files that Claude may read to suggest a missing field. Reads only. */
+function myMissingItems(month) {
+  var me = currentMailbox_();
+  checkSharedAccess_();
+  var asked = reviewPageMonth_(month);
+  if (!asked) throw new Error('month must be YYYY-MM');
+  var items = reviewPageItems(myPackRows_(asked), me, reviewHelp_(asked));
+  return ['STATUS=ok', 'MONTH=' + asked, 'MAILBOX=' + me].concat(missingItemLines(items));
 }
 
 /** doGet: the review page as HTML, served as the person who opened it. */
@@ -478,6 +561,8 @@ if (typeof module !== 'undefined') {
     reviewPageItems: reviewPageItems,
     reviewFieldChanges: reviewFieldChanges,
     reviewDecisionChange: reviewDecisionChange,
+    missingItemLines: missingItemLines,
+    parseSuggestions: parseSuggestions,
     reviewAllDecided: reviewAllDecided,
     packUpdateBlocked: packUpdateBlocked,
     reviewPageHtml: reviewPageHtml

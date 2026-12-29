@@ -234,6 +234,8 @@ function runResultLines(run) {
  *   ?view=diagnose read only: diagnoseMyRun() lines, ending in PASS or FAIL
  *   ?view=review[&month=YYYY-MM]   read only: the REVIEW files of the runner's
  *                  pack (last run's month by default), one ITEM= line each
+ *   ?view=missing[&month=YYYY-MM]  read only: the runner's own files with no
+ *                  vendor, date or total, one ITEM= line each, no values
  *   ?set_extra=a@x,b@x   set the runner's own extra mailboxes (none clears)
  * @return {{kind: string, month: string, value?: string}} kind is run, status, set_extra, or page
  */
@@ -250,7 +252,7 @@ function webRequest(params) {
   var view = String(source.view || '').trim();
   if (view === 'status') return { kind: 'status', month: '' };
   if (view === 'diagnose') return { kind: 'diagnose', month: '' };
-  if (view === 'review' || view === 'review_page') {
+  if (view === 'review' || view === 'review_page' || view === 'missing') {
     var asked = String(source.month || '').trim();
     return { kind: view, month: /^\d{4}-\d{2}$/.test(asked) ? asked : '' };
   }
@@ -445,9 +447,9 @@ function doGet(e) {
     }
     return textOutput_(status);
   }
-  if (request.kind === 'review') {
+  if (request.kind === 'review' || request.kind === 'missing') {
     try {
-      return textOutput_(myReviewItems(request.month));
+      return textOutput_(request.kind === 'missing' ? myMissingItems(request.month) : myReviewItems(request.month));
     } catch (error) {
       return textOutput_(['STATUS=error', 'ERROR=' + String(error && error.message ? error.message : error).replace(/\s+/g, ' ')]);
     }

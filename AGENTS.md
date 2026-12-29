@@ -2,7 +2,7 @@
 
 ## What this project is
 Monthly job that collects invoices/receipts from a company's business Gmail, saves the original files to Drive, extracts key fields into a Google Sheet, and prepares (never sends) a Gmail draft for the accountant.
-Runs inside the client's own Google Workspace. No paid AI. Optional local (offline) OCR/model fallback.
+Runs inside the client's own Google Workspace. The system itself calls no AI. Optional local (offline) OCR/model fallback.
 
 Read `docs/SPEC.md` for behavior, `docs/TASKS.md` for the current task, and `docs/RULES.md` for extraction rules.
 
@@ -14,6 +14,7 @@ Read `docs/SPEC.md` for behavior, `docs/TASKS.md` for the current task, and `doc
 
 ## Iron rules (never break)
 1. **No client data leaves Google Workspace or the local office PC.** No external APIs, no cloud AI, no logging of content to third-party services.
+   **One exception (approved 2026-12-29):** in the `eb-invoice-collector` skill, after the runner agrees in that run, Claude may open the files that `?view=missing` lists (the runner's own files with no vendor, date or total) and suggest values on the review page. Claude never presses a decision button: a person compares each file and approves it. The Apps Script code still calls no AI, and nothing else may be sent.
 2. **Never modify, delete or strip pages from original files.** Copy originals as-is; summaries are separate.
 3. **Never send email to anyone else.** The accountant gets a Gmail draft only; a human sends it. The only mail the script sends goes to the person who ran it: the run report and the failure note.
 4. **No secrets in code.** IDs and settings live in the Settings sheet / Script Properties.

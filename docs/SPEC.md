@@ -70,4 +70,4 @@ Whoever runs (menu, own monthly trigger, or the web app run page, which runs as 
 - Final: ≥ 95% correct fields on the answer-key month; accountant accepts the output without rework.
 
 ## Security
-Private by default: everything inside the client's Workspace; local fallback runs on an office machine. No external API calls with client data.
+Private by default: everything inside the client's Workspace; local fallback runs on an office machine. No external API calls with client data. One approved exception, outside the script: Claude suggests missing fields through the skill, and a person approves each file (AGENTS.md, rule 1).
