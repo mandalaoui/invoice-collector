@@ -70,6 +70,10 @@ function testMediaBoxMerge() {
       mediaBoxCheck_(results, samples[s][0] + ' keeps its size', got === samples[s][2], got);
     }
 
+    // 9.19: a turn written on the page tree moves to the page.
+    var turned = pdfPageBoxes(mergePdfBytes([mediaBoxSamplePdf_('', ' /MediaBox [0 0 612 792] /Rotate 180')], ['turned.pdf']));
+    mediaBoxCheck_(results, 'an inherited turn is kept', turned[0].rotate === '180', turned[0].rotate);
+
     Logger.log('testMediaBoxMerge step 2: a real file, in memory only');
     var value = PropertiesService.getUserProperties().getProperty('TEST_MEDIA_BOX_FILE');
     if (!value) {

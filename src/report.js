@@ -825,6 +825,24 @@ function pdfBoxText_(objects, dict, key) {
  * MediaBox anywhere, the CropBox), default (no box at all: A4).
  */
 function pageBoxEntry_(id, objects, dict, inherited) {
+  var entry = pageBoxOnly_(id, objects, dict, inherited);
+  var own = pdfRotateText_(objects, dict);
+  entry.rotate = own || inherited.rotate || '';
+  return entry;
+}
+
+/**
+ * How far a page is turned when shown (`/Rotate`), as written or by
+ * reference; '' when the dict does not say. Pages inherit it like their box.
+ */
+function pdfRotateText_(objects, dict) {
+  var found = String(dict || '').match(/\/Rotate\s+(?:(\d+)\s+\d+\s+R|([-+]?\d+))/);
+  if (!found) return '';
+  var value = found[1] ? String((objects || {})[Number(found[1])] || '').trim() : found[2];
+  return /^[-+]?\d+$/.test(value) && Number(value) % 90 === 0 ? String(Number(value)) : '';
+}
+
+function pageBoxOnly_(id, objects, dict, inherited) {
   var own = pdfBoxText_(objects, dict, 'MediaBox');
   if (own) return { id: id, mediaBox: own, boxFrom: /\/MediaBox\s*\[/.test(dict) ? 'page' : 'page-ref' };
   if (inherited.media) return { id: id, mediaBox: inherited.media, boxFrom: 'parent' };
@@ -1332,10 +1350,11 @@ function collectPdfPages_(objects, pagesId, inheritedBox, found, pageTreeIds) {
   pageTreeIds[pagesId] = true;
   var dict = dictHead_(objects[pagesId]);
   if (!pdfType_(dict, 'Pages')) throw new Error('pdf page tree is missing');
-  var from = inheritedBox && typeof inheritedBox === 'object' ? inheritedBox : { media: String(inheritedBox || ''), crop: '' };
+  var from = inheritedBox && typeof inheritedBox === 'object' ? inheritedBox : { media: String(inheritedBox || ''), crop: '', rotate: '' };
   var box = {
     media: pdfBoxText_(objects, dict, 'MediaBox') || from.media,
-    crop: pdfBoxText_(objects, dict, 'CropBox') || from.crop
+    crop: pdfBoxText_(objects, dict, 'CropBox') || from.crop,
+    rotate: pdfRotateText_(objects, dict) || from.rotate
   };
   var kids = refsInArray_(dict, 'Kids');
   for (var i = 0; i < kids.length; i++) {
@@ -1394,6 +1413,15 @@ function ensureMediaBox_(body, box) {
 }
 
 /**
+ * The merged file has its own page tree, so a turn written on the source's
+ * tree has to move to the page: without it the page lies sideways or upside down.
+ */
+function ensurePageRotate_(body, rotate) {
+  if (!Number(rotate) || /\/Rotate(?![A-Za-z])/.test(dictHead_(body))) return body;
+  return body.replace('<<', '<< /Rotate ' + rotate);
+}
+
+/**
  * One PDF built by copying page objects. Input bytes are not modified.
  * @param {Array<Array<number>|Buffer>} pdfList
  * @return {number[]}
@@ -1448,6 +1476,7 @@ function mergePdfBytes(pdfList, names) {
       var oldId = group.pages[page].id;
       kids.push(map[oldId] + ' 0 R');
       var body = ensureMediaBox_(group.keep[oldId], group.pages[page].mediaBox);
+      body = ensurePageRotate_(body, group.pages[page].rotate);
       body = rewritePdfRefs_(body, map, group.pageTreeIds, 2);
       if (!/\/Parent\s+\d+\s+\d+\s+R/.test(dictHead_(body))) {
         body = body.replace('<<', '<< /Parent 2 0 R');
@@ -1575,12 +1604,53 @@ function jpegSize_(bytes) {
   throw new Error('jpeg size was not found');
 }
 
-/** A one-page PDF whose only image is the JPEG bytes. */
+/**
+ * How far to turn a JPEG so it stands upright, from the EXIF orientation a
+ * phone writes: 0, 90, 180 or 270 clockwise. A PDF viewer ignores EXIF.
+ * @param {Array<number>|Buffer} bytes
+ * @return {number}
+ */
+function jpegTurn(bytes) {
+  var data = toByteArray_(bytes);
+  var i = 2;
+  while (i + 10 < data.length && data[i] === 0xff) {
+    var marker = data[i + 1];
+    if (marker === 0xda || marker === 0xd9) return 0;
+    var length = (data[i + 2] << 8) + data[i + 3];
+    if (length < 2) return 0;
+    if (marker === 0xe1 && bytesToLatin1_(data.slice(i + 4, i + 10)) === 'Exif\u0000\u0000') {
+      return exifTurn_(data.slice(i + 10, i + 2 + length));
+    }
+    i += 2 + length;
+  }
+  return 0;
+}
+
+function exifTurn_(tiff) {
+  var little = tiff[0] === 0x49;
+  function number(at, size) {
+    var value = 0;
+    for (var b = 0; b < size; b++) value = value * 256 + (tiff[little ? at + size - 1 - b : at + b] || 0);
+    return value;
+  }
+  var ifd = number(4, 4);
+  var count = number(ifd, 2);
+  for (var e = 0; e < count && ifd + 2 + e * 12 + 12 <= tiff.length; e++) {
+    var at = ifd + 2 + e * 12;
+    if (number(at, 2) === 0x0112) return { 3: 180, 6: 90, 8: 270 }[number(at + 8, 2)] || 0;
+  }
+  return 0;
+}
+
+/** A one-page PDF whose only image is the JPEG bytes, turned upright. */
 function jpegToPdfBytes(bytes) {
   var data = toByteArray_(bytes);
   var size = jpegSize_(data);
-  var pageW = 595.28;
-  var pageH = 841.89;
+  var turn = jpegTurn(data);
+  var sideways = turn === 90 || turn === 270;
+  // The page is turned with the image, so a sideways photo still fills an upright A4.
+  var pageW = sideways ? 841.89 : 595.28;
+  var pageH = sideways ? 595.28 : 841.89;
   var scale = Math.min(pageW / size.width, pageH / size.height);
   var drawW = Math.round(size.width * scale * 100) / 100;
   var drawH = Math.round(size.height * scale * 100) / 100;
@@ -1592,7 +1662,7 @@ function jpegToPdfBytes(bytes) {
   objects.push('<< /Type /Catalog /Pages 2 0 R >>');
   objects.push('<< /Type /Pages /Count 1 /Kids [3 0 R] >>');
   objects.push(
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pageW + ' ' + pageH + '] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>'
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pageW + ' ' + pageH + ']' + (turn ? ' /Rotate ' + turn : '') + ' /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>'
   );
   objects.push(
     '<< /Type /XObject /Subtype /Image /Width ' + size.width + ' /Height ' + size.height +
@@ -1885,6 +1955,7 @@ if (typeof module !== 'undefined') {
     mergedPdfName: mergedPdfName,
     mergePdfBytes: mergePdfBytes,
     jpegToPdfBytes: jpegToPdfBytes,
+    jpegTurn: jpegTurn,
     pdfPageCount: pdfPageCount,
     pdfPageBoxes: pdfPageBoxes,
     pageSizeNotes: pageSizeNotes,
