@@ -8,6 +8,7 @@ const mailboxes = require('../src/mailboxes.js');
 
 // Apps Script shares one scope: review.js calls report.js as globals.
 global.reviewItemView = report.reviewItemView;
+global.canonicalDate_ = report.canonicalDate_;
 global.driveIdFromLink = report.driveIdFromLink;
 global.messageIdFromSource = require('../src/sheet.js').messageIdFromSource;
 const review = require('../src/review.js');
@@ -18,8 +19,8 @@ const link = (id) => 'https://drive.google.com/file/d/' + id + '/view?usp=drives
 
 const rows = [
   { source: 'm1#0', mailbox: ME, status: 'REVIEW', auto_status: '1:REVIEW', vendor_name: 'נגריית דמה', doc_date: '2026-11-08', total: 85.17, currency: 'ILS', notes: 'review: low confidence', file_link: link('f1') },
-  { source: 'm2#0', mailbox: ME, status: 'OK', auto_status: '1:REVIEW', vendor_name: 'מאפיית דמה', file_link: link('f2') },
-  { source: 'm3#0', mailbox: ME, status: 'OK', auto_status: '1:OK', vendor_name: 'invoice read fine', file_link: link('f3') },
+  { source: 'm2#0', mailbox: ME, status: 'OK', auto_status: '1:REVIEW', vendor_name: 'מאפיית דמה', doc_date: '2026-11-09', total: 20, file_link: link('f2') },
+  { source: 'm3#0', mailbox: ME, status: 'OK', auto_status: '1:OK', vendor_name: 'invoice read fine', doc_date: '2026-11-10', total: 30, file_link: link('f3') },
   { source: 'm4#0', mailbox: ME, status: 'NOT_INVOICE', auto_status: '1:NOT_INVOICE', file_link: link('f4') },
   { source: 'm5#0', mailbox: BAR, status: 'NEEDS_MANUAL', auto_status: '', vendor_name: 'של בר', file_link: link('f5') },
   { source: 'm6#email_body', mailbox: '', status: 'REVIEW', auto_status: '', vendor_name: 'ישן', file_link: '' }
@@ -65,7 +66,8 @@ test('a decision changes the status only, and a row from before 9.16 is stamped 
 
 test('a decision is refused for another mailbox, a file never marked for review, or an unknown button', () => {
   assert.throws(() => review.reviewDecisionChange(rows[4], 'invoice', ME, '1'), /belongs to bar@example\.co\.il/);
-  assert.throws(() => review.reviewDecisionChange(rows[2], 'not_invoice', ME, '1'), /not marked for review/);
+  assert.throws(() => review.reviewDecisionChange(rows[3], 'invoice', ME, '1'), /not marked for review/);
+  assert.throws(() => review.reviewDecisionChange({ ...rows[2], status: 'DUPLICATE', auto_status: '1:DUPLICATE' }, 'invoice', ME, '1'), /not marked for review/);
   assert.throws(() => review.reviewDecisionChange(rows[0], 'delete', ME, '1'), /unknown decision/);
   assert.equal(review.reviewDecisionStatus('not_invoice'), 'NOT_INVOICE');
 });
@@ -84,7 +86,7 @@ test('the page is Hebrew, right to left, calls the server for each button, and n
   const html = review.reviewPageHtml({ email: ME, month: '2026-11', items });
   assert.match(html, /<html lang="he" dir="rtl">/);
   assert.ok(!html.includes('</script><script>alert'), 'the name stays data');
-  assert.match(html, /\.setReviewDecision\(DATA\.month,item\.source,d\)/);
+  assert.match(html, /\.setReviewDecision\(DATA\.month,item\.source,d,values\)/);
   assert.match(html, /\.updateMyPack\(DATA\.month\)/);
   assert.match(html, /drive\.google\.com\/file\/d\/"\+encodeURIComponent\(item\.fileId\)\+"\/preview/);
   const script = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
@@ -119,4 +121,30 @@ test('a file behind a link that was not saved reads in Hebrew, and its card open
   const [item] = review.reviewPageItems([row], ME);
   assert.equal(item.mailLink, 'https://mail.google.com/mail/?authuser=elad%40example.co.il#all/abc123');
   assert.ok(review.reviewPageHtml({ email: ME, month: '2026-11', items: [item] }).includes('פתיחת המייל ב-Gmail'));
+});
+
+test('an invoice with no total waits for it, its card is filled from the saved text, and one with no date is shown', () => {
+  const row = { ...rows[1], total: '', doc_date: '' };
+  const help = () => ({ fields: { doc_date: '03-11-26' }, choices: [118, 100, 18] });
+  const [item] = review.reviewPageItems([row], ME, help);
+  assert.equal(item.decision, 'review');
+  assert.match(item.reason, /חסר סה"כ/);
+  assert.equal(item.fields.doc_date, '2026-11-03');
+  assert.deepEqual(item.read, ['doc_date']);
+  assert.deepEqual(item.choices, [118, 100, 18]);
+  assert.equal(review.reviewAllDecided([item]), false);
+  const [dated] = review.reviewPageItems([{ ...rows[2], doc_date: '' }], ME);
+  assert.deepEqual([dated.decision, dated.reason], ['invoice', 'חסר תאריך']);
+});
+
+test('typed fields are checked, and only what changed is written', () => {
+  const row = { vendor_name: 'דמה', doc_date: '2026-11-03', total: '', vat_amount: '', currency: 'ILS' };
+  const change = (sent) => review.reviewFieldChanges(row, sent, '2026-11');
+  assert.deepEqual(change({ vendor_name: 'דמה', doc_date: '2026-11-03', total: '1,180.00 ₪', vat_amount: '180', currency: 'ILS' }), { total: 1180, vat_amount: 180, amount_before_vat: 1000 });
+  assert.deepEqual(change({}), {});
+  assert.deepEqual(change({ total: '0' }), { total: 0 });
+  assert.throws(() => change({ total: 'abc' }), /לא תקין/);
+  assert.throws(() => change({ total: '10', vat_amount: '18' }), /גדול/);
+  assert.throws(() => change({ doc_date: '2026-10-03' }), /ייצא מהחבילה/);
+  assert.throws(() => change({ doc_date: '2026-11-31' }), /תאריך לא תקין/);
 });

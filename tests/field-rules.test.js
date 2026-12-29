@@ -105,3 +105,19 @@ test('a PDF with a broken index or page list is read from its objects; an encryp
   assert.deepEqual(report.pdfPageBoxes(merged).map((p) => p.rotate), broken.map(() => '180'));
   assert.throws(() => report.pdfPageBoxes(pdf({ trailer: '/Encrypt 8 0 R' })), /encrypted/);
 });
+
+test('Hebrew month names are dates, and are not read as amounts', () => {
+  assert.equal(read('חשבונית מס 20417\nתאריך החשבונית: 30 בנובמבר 2026').doc_date, '30/11/2026');
+  assert.equal(read("חשבונית מס 20417\n30 בנוב' 2026").doc_date, '30/11/2026');
+  assert.equal(read('חשבונית מס 20417\nסה"כ לתשלום 30 בנובמבר 2026 118.00').total, 118);
+});
+
+test('with 0% VAT and amounts apart from their labels, the largest ₪ amount is the total', () => {
+  const text = 'חשבונית\nמספר חשבונית: 1234567\n₪ 250.40\nסכום ביניים ב-ILS\nמע"מ (0%)\nסכום כולל ב-ILS\n₪ 100.10';
+  assert.equal(read(text).total, 250.4);
+  assert.equal(read(text.replace('0%', '18%')).total, null);
+});
+
+test('the amounts to pick from are the ones with agorot, largest first', () => {
+  assert.deepEqual(extract.amountChoices('סה"כ 1,180.00\n1000.00 ו-180.00\nשוב 1,180.00\n03.11.26 18.00% 516963246'), [1180, 1000, 180]);
+});

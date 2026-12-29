@@ -2014,6 +2014,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     reviewItemLines: reviewItemLines,
     reviewItemView: reviewItemView,
+    canonicalDate_: canonicalDate_,
     writeComparisonGrid: writeComparisonGrid,
     ACCURACY_FIELDS: ACCURACY_FIELDS,
     fieldValuesEqual: fieldValuesEqual,

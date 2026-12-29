@@ -1,13 +1,15 @@
 /**
- * The review page (TASKS.md 9.18): one card per file that was marked for
- * review, with the file itself beside what was read, three buttons that set
- * its status in the sheet, and one pack update at the end.
+ * The review page (TASKS.md 9.18, 9.22): one card per file that was marked
+ * for review or is in the pack without a total, with the file itself beside
+ * its fields, three buttons that set its status in the sheet, and one pack
+ * update at the end. The fields come filled with what was read; a person
+ * completes only what is missing, on the card.
  *
  * How it runs: doGet (mailboxes.js) serves reviewPageHtml for ?view=review_page.
  * The page's buttons call setReviewDecision and updateMyPack through
  * google.script.run, so they run on Google's servers as the person who opened
- * the page. Only the status of that person's own rows changes; originals in
- * Drive, Gmail and other people's rows are never touched.
+ * the page. Only the status and the fields of that person's own rows
+ * change; originals in Drive, Gmail and other people's rows are never touched.
  */
 
 var REVIEW_DECISIONS_ = { invoice: 'OK', not_invoice: 'NOT_INVOICE', review: 'REVIEW' };
@@ -40,16 +42,77 @@ function reviewDecisionOf_(status) {
   return '';
 }
 
+/** A cell with nothing in it. A typed 0 is a value. */
+function reviewBlank_(value) {
+  return value == null || String(value).trim() === '';
+}
+
+/** What the card's inputs hold: plain text, the date as YYYY-MM-DD. */
+function reviewFieldsOf_(row) {
+  var date = canonicalDate_(row.doc_date);
+  function text(value) {
+    return reviewBlank_(value) ? '' : String(value).trim();
+  }
+  return {
+    vendor_name: text(row.vendor_name),
+    doc_number: text(row.doc_number),
+    doc_date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
+    total: text(row.total),
+    vat_amount: text(row.vat_amount),
+    currency: text(row.currency) || 'ILS'
+  };
+}
+
+/**
+ * The fields a person sent from a card that differ from the row, checked.
+ * An empty input changes nothing. Throws, in Hebrew, what to correct. Pure.
+ * @return {Object} fields to write
+ */
+function reviewFieldChanges(row, sent, month) {
+  var before = reviewFieldsOf_(row || {});
+  var given = sent || {};
+  var out = {};
+  ['vendor_name', 'doc_number'].forEach(function (key) {
+    var text = String(given[key] == null ? '' : given[key]).replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (text && text !== before[key]) out[key] = text;
+  });
+  if (/^(ILS|USD|EUR|GBP)$/.test(given.currency || '') && (given.currency !== before.currency || reviewBlank_(row.currency))) out.currency = given.currency;
+  var date = String(given.doc_date || '').trim();
+  if (date && date !== before.doc_date) {
+    var parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    var real = parts && new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]));
+    if (!real || real.getDate() !== Number(parts[3])) throw new Error('התאריך לא תקין');
+    if (date.slice(0, 7) !== month) throw new Error('התאריך לא בחודש ' + month + ', ולכן המסמך ייצא מהחבילה. בדקו אותו, או השאירו את התאריך ריק');
+    out.doc_date = date;
+  }
+  [['total', 'סה"כ'], ['vat_amount', 'מע"מ']].forEach(function (pair) {
+    var text = String(given[pair[0]] == null ? '' : given[pair[0]]).replace(/[\s,₪$€£]/g, '');
+    if (!text) return;
+    if (!/^-?\d+(\.\d{1,2})?$/.test(text)) throw new Error('הסכום בשדה ' + pair[1] + ' לא תקין');
+    if (before[pair[0]] === '' || Number(text) !== Number(before[pair[0]])) out[pair[0]] = Number(text);
+  });
+  var total = out.total != null ? out.total : before.total === '' ? null : Number(before.total);
+  var vat = out.vat_amount != null ? out.vat_amount : before.vat_amount === '' ? null : Number(before.vat_amount);
+  if (total != null && vat != null && Math.abs(vat) > Math.abs(total)) throw new Error('המע"מ גדול מהסה"כ');
+  if ((out.total != null || out.vat_amount != null) && total != null && vat != null) {
+    out.amount_before_vat = Math.round((total - vat) * 100) / 100;
+  }
+  return out;
+}
+
 /**
  * Cards for the page, from the rows of the runner's pack for the month: every
  * row still waiting for review, and every row that was waiting and a person
  * decided (so a decision can be seen and changed). A row of another mailbox
- * is shown without buttons: its owner decides it. Pure.
+ * is shown without buttons: its owner decides it. A file in the pack with no
+ * total waits too (it would count as 0), and one with no date is shown. Pure.
  * @param {Array<Object>} rows rowsForPack(rowsForMonth(...))
  * @param {string} me the runner
+ * @param {function(Object): {fields: Object, choices: Array<number>}=} helpOf
+ *   what the saved text gives for the row's empty fields
  * @return {Array<Object>}
  */
-function reviewPageItems(rows, me) {
+function reviewPageItems(rows, me, helpOf) {
   var owner = String(me || '').trim().toLowerCase();
   var items = [];
   for (var i = 0; i < (rows || []).length; i++) {
@@ -58,23 +121,39 @@ function reviewPageItems(rows, me) {
     var auto = reviewAutoStatus_(row.auto_status);
     var waiting = reviewManualStatus_(status);
     var decided = !waiting && reviewManualStatus_(auto) && status !== auto;
-    if (!waiting && !decided) continue;
+    var noTotal = status === 'OK' && reviewBlank_(row.total);
+    var noDate = status === 'OK' && reviewBlank_(row.doc_date);
+    var undone = status === 'NOT_INVOICE' && auto === 'OK';
+    if (!waiting && !decided && !noTotal && !noDate && !undone) continue;
     var box = String(row.mailbox || '').trim().toLowerCase();
     var view = reviewItemView(row);
     var mine = !box || box === owner;
     var message = messageIdFromSource(row.source);
+    var fields = reviewFieldsOf_(row);
+    var help = (mine && helpOf && helpOf(row)) || {};
+    var read = [];
+    var found = reviewFieldsOf_(help.fields || {});
+    ['vendor_name', 'doc_number', 'doc_date', 'total', 'vat_amount'].forEach(function (key) {
+      if (fields[key] || !found[key]) return;
+      fields[key] = found[key];
+      read.push(key);
+    });
+    if (reviewBlank_(row.currency) && help.fields && help.fields.currency) fields.currency = found.currency;
     items.push({
       source: String(row.source || ''),
       vendor: view.vendor,
       date: /^\d{4}-\d{2}-\d{2}$/.test(view.date) ? view.date.split('-').reverse().join('/') : view.date,
       total: view.total,
-      reason: view.reason,
+      reason: noTotal ? 'חסר סה"כ, ובלעדיו המסמך נספר כ-0' : noDate ? 'חסר תאריך' : view.reason,
       link: view.link,
       fileId: driveIdFromLink(view.link) || '',
       // The mail itself, in the runner's own Gmail: what came when no file was saved.
       // authuser picks the account; /mail/u/<address>/ answers 404 when the @ is encoded.
       mailLink: mine && message && owner ? 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(owner) + '#all/' + encodeURIComponent(message) : '',
-      decision: reviewDecisionOf_(status),
+      decision: noTotal ? 'review' : reviewDecisionOf_(status),
+      fields: fields,
+      read: read,
+      choices: help.choices || [],
       mailbox: box,
       editable: mine
     });
@@ -83,7 +162,7 @@ function reviewPageItems(rows, me) {
 }
 
 /**
- * The sheet change for one page button. Only the status moves; notes stay.
+ * The status change for one page button; notes stay.
  * A row with no auto_status (saved before 9.16) gets one with the status it
  * had, so the next sort sees the decision as a person's and keeps it. Pure.
  * @return {{source: string, status: string, notes: string, auto_status: string}}
@@ -97,7 +176,8 @@ function reviewDecisionChange(row, decision, me, version) {
   }
   var current = String(doc.status || '').trim();
   var auto = String(doc.auto_status || '').trim();
-  if (!reviewManualStatus_(current) && !reviewManualStatus_(reviewAutoStatus_(auto))) {
+  var first = reviewAutoStatus_(auto);
+  if (!reviewManualStatus_(current) && current !== 'OK' && !reviewManualStatus_(first) && first !== 'OK') {
     throw new Error('this file was not marked for review');
   }
   return {
@@ -161,6 +241,10 @@ function reviewPageHtml(info) {
     'button{font:inherit;padding:8px 14px;margin:4px 0 4px 8px;border:1px solid #999;border-radius:6px;background:#fff;cursor:pointer}' +
     'button.on{color:#fff}button.invoice.on{background:#43a047;border-color:#43a047}' +
     'button.not_invoice.on{background:#757575;border-color:#757575}button.review.on{background:#e0a800;border-color:#e0a800}' +
+    '.f{display:block;margin:0 0 8px}.f span{color:#666;font-size:13px;display:block}.f em{color:#2e7d32;font-style:normal}' +
+    '.f input,.f select{font:inherit;box-sizing:border-box;width:100%;padding:6px 8px;border:1px solid #999;border-radius:4px;background:#fff}' +
+    '.f.miss input{border-color:#c62828;background:#fff5f5}.pick{padding:3px 8px;margin:0 0 4px 4px;font-size:14px}' +
+    '.state.bad{color:#b71c1c;font-weight:bold}' +
     'button:disabled{opacity:.6;cursor:default}.state{font-size:14px;color:#555;min-height:1.5em}' +
     '#pack{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px 16px;margin:0 0 16px}' +
     '.open{display:inline-block;margin-top:8px}</style></head><body>';
@@ -201,7 +285,7 @@ function reviewPageScript_() {
     ' else{var np=el("p",{style:"padding:16px"},item.mailLink?"לא נשמר קובץ מהמייל הזה. אפשר לפתוח את המייל עצמו ולהחליט לפיו: ":"אין תצוגה מקדימה לקובץ הזה.");',
     '  if(item.mailLink)np.appendChild(el("a",{href:item.mailLink,target:"_blank",rel:"noopener"},"פתיחת המייל ב-Gmail"));pv.appendChild(np);}',
     ' c.appendChild(pv);var f=el("div",{"class":"facts"});var dl=el("dl");',
-    ' [["ספק",item.vendor],["תאריך",item.date],["סכום",item.total]].forEach(function(p){dl.appendChild(el("dt",{},p[0]));dl.appendChild(el("dd",{},p[1]||"—"));});',
+    ' if(item.editable)inputs(item,f);else [["ספק",item.vendor],["תאריך",item.date],["סכום",item.total]].forEach(function(p){dl.appendChild(el("dt",{},p[0]));dl.appendChild(el("dd",{},p[1]||"—"));});',
     ' f.appendChild(dl);if(item.reason)f.appendChild(el("p",{"class":"reason"},"למה לבדיקה: "+item.reason));',
     ' if(item.link){f.appendChild(el("a",{href:item.link,target:"_blank",rel:"noopener","class":"open"},"פתיחת הקובץ בלשונית חדשה"));f.appendChild(el("br"));}',
     ' if(item.mailLink){f.appendChild(el("a",{href:item.mailLink,target:"_blank",rel:"noopener","class":"open"},"פתיחת המייל ב-Gmail"));}',
@@ -209,18 +293,33 @@ function reviewPageScript_() {
     ' if(item.editable){["invoice","not_invoice","review"].forEach(function(d){var b=el("button",{"class":d},LABELS[d]);b.dataset.d=d;b.onclick=function(){decide(item,d,c);};btns.appendChild(b);});}',
     ' else btns.appendChild(el("p",{},"הקובץ של "+item.mailbox+": הוא מחליט עליו."));',
     ' f.appendChild(btns);f.appendChild(el("div",{"class":"state"}));c.appendChild(f);paint(item,c);return c;}',
+    'var FIELDS=[["vendor_name","ספק"],["doc_date","תאריך"],["doc_number","מספר מסמך"],["total","סה\\"כ כולל מע\\"מ"],["vat_amount","מע\\"מ (אם יש)"]];',
+    'function inputs(item,f){FIELDS.forEach(function(p){var k=p[0];var w=el("label",{"class":"f"});var s=el("span",{},p[1]);w.appendChild(s);',
+    ' if(item.read.indexOf(k)>=0)s.appendChild(el("em",{}," · נקרא מהמסמך, כדאי לוודא"));',
+    ' var a={name:k,type:k==="doc_date"?"date":"text",value:item.fields[k]};if(k==="total"||k==="vat_amount"){a.inputmode="decimal";a.dir="ltr";}',
+    ' var n=el("input",a);n.oninput=function(){item.warned="";mark();};function mark(){w.className="f"+((k==="total"||k==="doc_date"||k==="vendor_name")&&!n.value.trim()?" miss":"");}mark();w.appendChild(n);f.appendChild(w);',
+    ' if(k==="total"){if(!item.fields.total&&item.choices.length){var box=el("div");box.appendChild(el("span",{},"סכומים שמופיעים במסמך, לוחצים על הנכון: "));',
+    '   item.choices.forEach(function(v){var b=el("button",{type:"button","class":"pick",dir:"ltr"},v.toFixed(2));b.onclick=function(){n.value=v.toFixed(2);n.oninput();};box.appendChild(b);});f.appendChild(box);}',
+    '  var cw=el("label",{"class":"f"});cw.appendChild(el("span",{},"מטבע"));var cs=el("select",{name:"currency"});[["ILS","₪"],["USD","$"],["EUR","€"],["GBP","£"]].forEach(function(o){var op=el("option",{value:o[0]},o[1]);if(item.fields.currency===o[0])op.selected=true;cs.appendChild(op);});',
+    '  cw.appendChild(cs);f.appendChild(cw);}});}',
+    'function sent(c){var o={};Array.prototype.forEach.call(c.querySelectorAll("input,select"),function(n){o[n.name]=n.value;});return o;}',
+    'function say(c,text){var s=c.querySelector(".state");s.className="state bad";s.textContent=text;}',
+    'function warnings(item,v){var w=[];if(!item.fileId)w.push("לא נשמר קובץ, ולכן לא יהיה לו עמוד ב-PDF");if(!v.doc_date)w.push("אין תאריך");return w.join(", ");}',
     'function paint(item,c){c.className="card"+(item.decision==="invoice"?" done":item.decision==="not_invoice"?" not":"");',
-    ' Array.prototype.forEach.call(c.querySelectorAll("button"),function(b){b.classList.toggle("on",b.dataset.d===item.decision);});',
-    ' c.querySelector(".state").textContent=item.editable?DONE[item.decision]||"":"";}',
-    'function decide(item,d,c){if(updating){c.querySelector(".state").textContent="החבילה מתעדכנת עכשיו. אפשר לשנות כשהיא תסתיים.";return;}var before=item.decision;var st=c.querySelector(".state");st.textContent="שומר...";',
+    ' Array.prototype.forEach.call(c.querySelectorAll("button[data-d]"),function(b){b.classList.toggle("on",b.dataset.d===item.decision);});',
+    ' var s=c.querySelector(".state");s.className="state";s.textContent=item.editable?DONE[item.decision]||"":"";}',
+    'function decide(item,d,c){if(updating){c.querySelector(".state").textContent="החבילה מתעדכנת עכשיו. אפשר לשנות כשהיא תסתיים.";return;}var before=item.decision;var values=sent(c);',
+    ' if(d==="invoice"){if(!values.total.trim()){say(c,"חסר סה\\"כ. ממלאים אותו ואז לוחצים שוב על חשבונית.");c.querySelector("input[name=total]").focus();return;}',
+    '  var warn=warnings(item,values);if(warn&&item.warned!==warn){item.warned=warn;say(c,"שימו לב: "+warn+". כדי לאשר בכל זאת, לוחצים שוב על חשבונית.");return;}}',
+    ' var st=c.querySelector(".state");st.textContent="שומר...";',
     ' Array.prototype.forEach.call(c.querySelectorAll("button"),function(b){b.disabled=true;});',
-    ' google.script.run.withSuccessHandler(function(){item.decision=d;done();}).withFailureHandler(function(e){item.decision=before;done();st.textContent="לא נשמר: "+(e&&e.message?e.message:e);})',
-    ' .setReviewDecision(DATA.month,item.source,d);',
+    ' google.script.run.withSuccessHandler(function(){item.decision=d;item.fields=values;done();if(d==="invoice"&&before===d)st.textContent="הפרטים נשמרו. כדי שייכנסו לטיוטה, מעדכנים את החבילה.";}).withFailureHandler(function(e){item.decision=before;done();say(c,"לא נשמר: "+(e&&e.message?e.message:e));})',
+    ' .setReviewDecision(DATA.month,item.source,d,values);',
     ' function done(){Array.prototype.forEach.call(c.querySelectorAll("button"),function(b){b.disabled=false;});paint(item,c);drawCount();',
     '  if(item.decision!==before&&mine().length&&!left())updatePack();}}',
     'function updatePack(){if(updating)return;updating=true;drawPack("מעדכן את החבילה: ה-PDF הממוזג והטיוטה. זה לוקח דקה עד שלוש, אפשר להשאיר את הדף פתוח.");',
     ' google.script.run.withSuccessHandler(function(r){updating=false;updated=!!(r&&r.ok);',
-    '  drawPack(r&&r.ok?"החבילה עודכנה: "+r.documents+" מסמכים בחבילה"+(r.review?", "+r.review+" עדיין לבדיקה":"")+". הטיוטה לא נשלחה.":(r&&r.message)||"החבילה לא עודכנה.",r&&r.ok?[["הטיוטה ב-Gmail",r.draftUrl],["ה-PDF הממוזג",r.pdfUrl]]:[]);})',
+    '  drawPack(r&&r.ok?"החבילה עודכנה: "+r.documents+" מסמכים בחבילה"+(r.review?", "+r.review+" עדיין לבדיקה":"")+(r.noTotal?". שימו לב: "+r.noTotal+" מסמכים בחבילה בלי סה\\"כ, והם נספרים כ-0":"")+". הטיוטה לא נשלחה.":(r&&r.message)||"החבילה לא עודכנה.",r&&r.ok?[["הטיוטה ב-Gmail",r.draftUrl],["ה-PDF הממוזג",r.pdfUrl]]:[]);})',
     ' .withFailureHandler(function(e){updating=false;drawPack("החבילה לא עודכנה: "+(e&&e.message?e.message:e));}).updateMyPack(DATA.month);}',
     'var list=document.getElementById("cards");DATA.items.forEach(function(i){list.appendChild(card(i));});drawCount();drawPack();'
   ].join('\n');
@@ -261,6 +360,19 @@ function myPackRows_(month) {
   return rowsForPack(rowsForMonth(readInvoiceRows(), month), packMailboxes(currentMailbox_(), getConfig()));
 }
 
+/** For a card with empty fields: what the saved text gives, and its amounts. Reads the OCR cache only. */
+function reviewHelp_(month) {
+  var settings = clientExtractConfig_(getConfig(), month);
+  return function (row) {
+    if (!row.file_link || (!reviewBlank_(row.total) && !reviewBlank_(row.doc_date) && !reviewBlank_(row.doc_number))) return null;
+    var cached = readOcrCache_(driveIdFromLink(row.file_link));
+    if (!cached || !cached.text) return null;
+    var text = inLogicalOrder_(cached.text);
+    var fill = fillEmptyFields([row], settings, function () { return text; }, function () { return true; })[0];
+    return { fields: fill ? fill.fields : {}, choices: amountChoices(documentTextOf_(row.source, text, settings) || '') };
+  };
+}
+
 /** doGet: the review page as HTML, served as the person who opened it. */
 function reviewPageOutput_(month) {
   var email = currentMailbox_();
@@ -268,7 +380,7 @@ function reviewPageOutput_(month) {
   try {
     checkSharedAccess_();
     if (!info.month) info.error = 'אין חודש: מוסיפים לקישור ‎&month=YYYY-MM';
-    else info.items = reviewPageItems(myPackRows_(info.month), email);
+    else info.items = reviewPageItems(myPackRows_(info.month), email, reviewHelp_(info.month));
   } catch (error) {
     info.noAccess = /גישה|access/i.test(String(error && error.message));
     info.error = String(error && error.message ? error.message : error);
@@ -279,10 +391,10 @@ function reviewPageOutput_(month) {
 }
 
 /**
- * Page button: sets the status of one of the runner's own files that was
- * marked for review. Writes the sheet only.
+ * Page button: sets the status of one of the runner's own files, and for an
+ * invoice the fields typed on its card. Writes the sheet only.
  */
-function setReviewDecision(month, source, decision) {
+function setReviewDecision(month, source, decision, sent) {
   var me = currentMailbox_();
   if (!/^\d{4}-\d{2}$/.test(String(month || ''))) throw new Error('month must be YYYY-MM');
   checkSharedAccess_();
@@ -293,6 +405,11 @@ function setReviewDecision(month, source, decision) {
   }
   if (!row) throw new Error('the file is not in your pack for ' + month);
   var change = reviewDecisionChange(row, decision, me, CLASSIFY_VERSION);
+  if (change.status === 'OK') {
+    var fields = reviewFieldChanges(row, sent, month);
+    if (reviewBlank_(row.total) && fields.total == null) throw new Error('חסר סה"כ');
+    if (Object.keys(fields).length) writeFilledFields([{ source: change.source, fields: fields }], true);
+  }
   if (!writeInvoiceClassification([change])) throw new Error('the row was not found in the sheet');
   return { ok: true, status: change.status };
 }
@@ -339,6 +456,9 @@ function updateMyPack(month) {
       ok: true,
       documents: result.included,
       review: result.review,
+      noTotal: (result.packRows || []).filter(function (row) {
+        return String(row.status).trim() === 'OK' && reviewBlank_(row.total);
+      }).length,
       draftUrl: result.draftUrl,
       pdfUrl: result.pdfUrl
     };
@@ -356,6 +476,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     reviewDecisionStatus: reviewDecisionStatus,
     reviewPageItems: reviewPageItems,
+    reviewFieldChanges: reviewFieldChanges,
     reviewDecisionChange: reviewDecisionChange,
     reviewAllDecided: reviewAllDecided,
     packUpdateBlocked: packUpdateBlocked,

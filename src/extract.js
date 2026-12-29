@@ -342,6 +342,23 @@ function pad2_(value) {
   return (Number(value) < 10 ? '0' : '') + Number(value);
 }
 
+var HEBREW_MONTHS_ = ['ינו', 'פבר', 'מרץ', 'אפר', 'מאי', 'יונ', 'יול', 'אוג', 'ספט', 'אוק', 'נוב', 'דצמ'];
+var HEBREW_DATE_ = "(\\d{1,2})\\s+ב?-?((?:ינו|פבר|אפר|אוג|ספט|אוק|נוב|דצמ)[\\u05d0-\\u05ea]*|מרץ|מאי|יוני|יולי)['.]?,?\\s+(\\d{4})(?!\\d)";
+
+/** Every "30 בנובמבר 2026" / "30 בנוב' 2026" on the line → [{index, token: "30/11/2026"}]. */
+function hebrewDates_(line) {
+  var found = [];
+  var pattern = new RegExp(HEBREW_DATE_, 'g');
+  var text = String(line || '').replace(/[׳’]/g, "'");
+  var hit;
+  while ((hit = pattern.exec(text))) {
+    var month = HEBREW_MONTHS_.indexOf(hit[2].slice(0, 3)) + 1;
+    var day = Number(hit[1]);
+    if (month && day >= 1 && day <= 31) found.push({ index: hit.index, token: pad2_(day) + '/' + pad2_(month) + '/' + hit[3] });
+  }
+  return found;
+}
+
 /** "Nov 02, 2026" or "2 November 2026" → {index, token: "02/11/2026"}. */
 function englishDate_(line) {
   var text = String(line || '');
@@ -372,6 +389,7 @@ function dateTokens_(line) {
       if (english) found.push({ index: hit.index, token: english.token });
     }
   });
+  found = found.concat(hebrewDates_(text));
   found.sort(function (a, b) {
     return a.index - b.index;
   });
@@ -383,6 +401,8 @@ function dateTokens_(line) {
 function dateToken_(line) {
   var match = /(\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})/.exec(line || '');
   var english = englishDate_(line);
+  var hebrew = hebrewDates_(line)[0];
+  if (hebrew && (!match || hebrew.index < match.index)) return hebrew.token;
   if (english && (!match || english.index < match.index)) return english.token;
   return match ? match[1] : '';
 }
@@ -406,6 +426,7 @@ function stripDates_(line) {
   return String(line || '')
     .replace(new RegExp(ENGLISH_MDY_, 'gi'), ' ')
     .replace(new RegExp(ENGLISH_DMY_, 'gi'), ' ')
+    .replace(new RegExp(HEBREW_DATE_, 'g'), ' ')
     .replace(/\d{4}-\d{2}-\d{2}/g, ' ')
     .replace(/\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/g, ' ');
 }
@@ -1351,7 +1372,10 @@ function explainInvoice(text, config, context) {
       total = triple.total;
     }
   }
-  if (total.value == null && hasInvoiceTitle_(text, settings)) total = looseTotalHit_(lines);
+  if (total.value == null && (hasInvoiceTitle_(text, settings) || numberOnTitle_(lines, []))) {
+    total = looseTotalHit_(lines);
+    if (total.value == null) total = zeroVatTotalHit_(text, lines);
+  }
   var docType = findDocTypeHit_(text, settings);
   var docNumber = findDocNumberHit_(lines, settings, docType.value);
   var docDate = findDateHit_(lines, settings);
@@ -1416,6 +1440,41 @@ function looseTotalHit_(lines) {
     hit = { value: value, keyword: 'לתשלום', line: lines[i] };
   }
   return hit;
+}
+
+/**
+ * An invoice with 0% VAT whose amounts sit apart from their labels: the sum
+ * before VAT equals the total, so the largest amount marked ₪ is the total.
+ */
+function zeroVatTotalHit_(text, lines) {
+  if (!/סכום כולל/.test(text) || !/מע"מ\s*[()]?\s*0\s*%/.test(normalizeExtractText(text))) return emptyHit_();
+  var hit = emptyHit_();
+  for (var i = 0; i < lines.length; i++) {
+    var marked = lines[i].match(/₪\s*\d[\d,]*\.\d{2}(?!\d)|\d[\d,]*\.\d{2}\s*₪/g) || [];
+    for (var m = 0; m < marked.length; m++) {
+      var value = Number(marked[m].replace(/[^\d.]/g, ''));
+      if (hit.value == null || value > hit.value) hit = { value: value, keyword: 'סכום כולל', line: lines[i] };
+    }
+  }
+  return hit;
+}
+
+/**
+ * The amounts written with agorot in a document, largest first, for a person
+ * to pick the total from on the review page. Pure.
+ * @return {Array<number>}
+ */
+function amountChoices(text, limit) {
+  var seen = {};
+  var out = [];
+  var money = stripDates_(normalizeExtractText(text)).match(/(?:^|[^\d.,])(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})(?![\d%]|\s*%|[.,]\d)/g) || [];
+  for (var i = 0; i < money.length; i++) {
+    var value = Number(money[i].replace(/[^\d.]/g, '').replace(/^\./, ''));
+    if (!value || seen[value]) continue;
+    seen[value] = true;
+    out.push(value);
+  }
+  return out.sort(function (a, b) { return b - a; }).slice(0, limit || 6);
 }
 
 var FILL_FIELDS_ = ['vendor_id', 'doc_type', 'doc_number', 'doc_date', 'allocation_number'];
@@ -1969,6 +2028,7 @@ if (typeof module !== 'undefined') {
     CLASSIFY_VERSION: CLASSIFY_VERSION,
     reclassifyRows: reclassifyRows,
     fillEmptyFields: fillEmptyFields,
+    amountChoices: amountChoices,
     autoStatusValue: autoStatusValue,
     withoutClassifyNotes_: withoutClassifyNotes_,
     rowSourceKind_: rowSourceKind_,

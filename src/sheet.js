@@ -512,11 +512,13 @@ function writeInvoiceClassification(changes) {
 
 /**
  * Writes fields found for empty cells (fillEmptyFields), one row at a time by
- * source. A cell that is no longer empty is left alone.
+ * source. A cell that is no longer empty is left alone, unless `replace`: a
+ * person typed the value on the review page.
  * @param {Array<{source: string, fields: Object}>} fills
+ * @param {boolean=} replace
  * @return {number} cells written
  */
-function writeFilledFields(fills) {
+function writeFilledFields(fills, replace) {
   var bySource = {};
   var list = fills || [];
   var i;
@@ -531,7 +533,7 @@ function writeFilledFields(fills) {
     if (!fields) continue;
     var cells = buildInvoiceRow(fields);
     for (var c = 0; c < INVOICE_HEADERS.length; c++) {
-      if (cells[c] === '' || (values[r][c] !== '' && values[r][c] != null)) continue;
+      if (cells[c] === '' || (!replace && values[r][c] !== '' && values[r][c] != null)) continue;
       sheet.getRange(r + 1, c + 1).setNumberFormat(invoiceNumberFormat(INVOICE_HEADERS[c])).setValue(cells[c]);
       written++;
     }
