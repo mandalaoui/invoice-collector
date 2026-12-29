@@ -60,6 +60,12 @@ Check longest match first.
 - No vendor id (foreign vendors): same document type, number and total → DUPLICATE. The vendor name is not compared, because without a printed name it is the sender's display name, which differs between mailboxes. An invoice and its receipt have their own numbers and stay two rows.
 - A DUPLICATE or NOT_INVOICE row is never the original, so when the first mailbox runs again its row stays the original.
 
+## Several invoices in one file
+- More than one tax invoice number on title lines of one document → REVIEW, `several invoices in one file: …`. The file is not split and no page is removed: a person decides on the review page.
+- Not counted: the same number again (a copy, the next page), a line with an amount (a list of paid invoices), a receipt, a credit note's own number.
+- A file whose saved text has page breaks and a title on each invoice is still split into a row per invoice, as before, and is not marked.
+- A decision a person already made stays.
+
 ## Links in the email
 - A message with an invoice attachment (PDF, JPG, PNG) is not followed through its links: they are copies.
 - Image links and a bare `/download` page are not invoice links.

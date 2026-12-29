@@ -109,7 +109,8 @@ function reviewFieldChanges(row, sent, month) {
  * @param {Array<Object>} rows rowsForPack(rowsForMonth(...))
  * @param {string} me the runner
  * @param {function(Object): {fields: Object, choices: Array<number>}=} helpOf
- *   what the saved text gives for the row's empty fields
+ *   what the saved text gives for the row's empty fields, and `numbers`, the
+ *   invoice numbers in it
  * @return {Array<Object>}
  */
 function reviewPageItems(rows, me, helpOf) {
@@ -139,12 +140,17 @@ function reviewPageItems(rows, me, helpOf) {
       read.push(key);
     });
     if (reviewBlank_(row.currency) && help.fields && help.fields.currency) fields.currency = found.currency;
+    var reason = noTotal ? 'חסר סה"כ, ובלעדיו המסמך נספר כ-0' : noDate ? 'חסר תאריך' : view.reason;
+    // Said on the card also when a person set the status before this was checked.
+    if (help.numbers && help.numbers.length > 1 && reason.indexOf('כמה חשבוניות') < 0) {
+      reason = [severalInvoicesText(help.numbers), reason].filter(Boolean).join('; ');
+    }
     items.push({
       source: String(row.source || ''),
       vendor: view.vendor,
       date: /^\d{4}-\d{2}-\d{2}$/.test(view.date) ? view.date.split('-').reverse().join('/') : view.date,
       total: view.total,
-      reason: noTotal ? 'חסר סה"כ, ובלעדיו המסמך נספר כ-0' : noDate ? 'חסר תאריך' : view.reason,
+      reason: reason,
       link: view.link,
       fileId: driveIdFromLink(view.link) || '',
       // The mail itself, in the runner's own Gmail: what came when no file was saved.
@@ -442,7 +448,8 @@ function reviewHelp_(month) {
     if (!cached || !cached.text) return null;
     var text = inLogicalOrder_(cached.text);
     var fill = fillEmptyFields([row], settings, function () { return text; }, function () { return true; })[0];
-    return { fields: fill ? fill.fields : {}, choices: amountChoices(documentTextOf_(row.source, text, settings) || '') };
+    var part = documentTextOf_(row.source, text, settings) || '';
+    return { fields: fill ? fill.fields : {}, choices: amountChoices(part), numbers: invoiceNumbersIn(part, settings) };
   };
 }
 

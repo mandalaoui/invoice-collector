@@ -369,6 +369,11 @@ var RUN_REPORT_REASONS_ = {
 };
 var RUN_REPORT_CURRENCY_ = { ILS: '₪', USD: '$', EUR: '€', GBP: '£' };
 
+/** What the runner reads when one file holds several invoices. */
+function severalInvoicesText(numbers) {
+  return 'יש בקובץ כמה חשבוניות (' + numbers.join(', ') + '), ובגיליון נשמרת שורה אחת';
+}
+
 function runReportReason_(notes) {
   var text = String(notes || '').split('\n')[0].replace(/^review:\s*/i, '');
   if (!text) return '';
@@ -381,6 +386,8 @@ function runReportReason_(notes) {
         // drive.js could not save the file behind a link in the mail (a login page, or not a PDF).
         return 'החשבונית מאחורי קישור שלא נשמר: ' + behind[1].replace(/\(fetch failed:/i, '(ההורדה נכשלה:');
       }
+      var several = item.match(/^several invoices in one file:\s*(.*)$/i);
+      if (several) return severalInvoicesText(several[1].split(/,\s*/));
       return RUN_REPORT_REASONS_[item] || item;
     })
     .filter(Boolean)
@@ -2014,6 +2021,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     reviewItemLines: reviewItemLines,
     reviewItemView: reviewItemView,
+    severalInvoicesText: severalInvoicesText,
     canonicalDate_: canonicalDate_,
     writeComparisonGrid: writeComparisonGrid,
     ACCURACY_FIELDS: ACCURACY_FIELDS,

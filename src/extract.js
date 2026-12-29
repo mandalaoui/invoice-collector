@@ -6,7 +6,7 @@
  * stored rows again from the OCR cache, in one short run.
  */
 var EXTRACT_VERSION = '12';
-var CLASSIFY_VERSION = '2';
+var CLASSIFY_VERSION = '3';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -768,6 +768,52 @@ function numberOnTitle_(lines, ids) {
     if (found && ids.indexOf(found[1]) < 0 && !/^\d{2}\/20\d{2}$/.test(found[1])) return { value: found[1], keyword: 'title', line: lines[i] };
   }
   return null;
+}
+
+var INVOICE_NUMBER_ = '(\\d{2,4}\\/\\d{3,8}|\\d{3,8})(?![\\d.,\\/-])';
+var INVOICE_TITLE_START_ = '^(?:העתק\\s+|מקור\\s+)?חשבונית\\s+מס(?:\\s*\\/?\\s*קבלה)?(?![\\u05d0-\\u05ea])';
+var INVOICE_NUMBER_LABEL_ = "(?:מספר|מס['׳]?|no\\.?|number|#)";
+
+/**
+ * The different tax invoice numbers printed as titles in one document text:
+ * "חשבונית מס 20417", "01/000417 : מספר מס חשבונית", "Invoice number A-12",
+ * or a title with the number on one of the next two lines. More than one
+ * means several invoices in one file. The same number on a copy or on the
+ * next page counts once. A receipt that lists the invoices it pays, a table
+ * line with an amount, and a credit note's own number do not count. Pure.
+ * @param {string} text
+ * @param {Object} config
+ * @return {string[]}
+ */
+function invoiceNumbersIn(text, config) {
+  var lines = extractLines_(text);
+  if (findDocType_(text, config || {}) === 'receipt') return [];
+  var ids = collectIdNumbers_([], config);
+  var onTitle = new RegExp(INVOICE_TITLE_START_ + '\\s*' + INVOICE_NUMBER_LABEL_ + '?\\s*[:#.]?\\s*' + INVOICE_NUMBER_, 'i');
+  var backward = new RegExp('(?:^|[^\\d.,\\/-])' + INVOICE_NUMBER_ + '\\s*:?\\s*מספר\\s+(?:קבלה\\s*\\/?\\s*)?מס\\s+חשבונית');
+  var english = /^(?:tax\s+)?invoice\s*(?:number|no\.?|#)\s*[:#.]?\s*([A-Z0-9][A-Z0-9\/-]*\d[A-Z0-9\/-]*)(?![A-Z0-9.,])/i;
+  var title = new RegExp(INVOICE_TITLE_START_);
+  var below = new RegExp('^' + INVOICE_NUMBER_LABEL_ + '\\s*(?:חשבונית\\s*)?[:#.]?\\s*' + INVOICE_NUMBER_, 'i');
+  var bare = /^:?\s*(\d{2}\/\d{4,8})(?![\d.,\/-])/;
+  var found = [];
+  var seen = {};
+  function add(match) {
+    if (!match || ids.indexOf(match[1]) >= 0 || /^\d{2}\/20\d{2}$/.test(match[1])) return false;
+    // 01/001643 and 1643 are one number.
+    var key = match[1].toUpperCase().replace(/^\d+\//, '').replace(/^0+(?=\d)/, '');
+    if (!seen[key]) found.push(match[1]);
+    seen[key] = true;
+    return true;
+  }
+  for (var i = 0; i < lines.length; i++) {
+    if (/\d{1,3}(?:,\d{3})+|\d\.\d{2}(?!\d)/.test(stripDates_(lines[i]))) continue;
+    if (add(onTitle.exec(lines[i]) || backward.exec(lines[i]) || english.exec(lines[i]))) continue;
+    if (!title.test(lines[i])) continue;
+    for (var j = i + 1; j < lines.length && j <= i + 2; j++) {
+      if (title.test(lines[j]) || add(below.exec(lines[j]) || bare.exec(lines[j]))) break;
+    }
+  }
+  return found;
 }
 
 /** INV-1001 / REC-2001, including RTL-reversed -2001REC and -1001INV, next to the title. */
@@ -1635,6 +1681,8 @@ function invoiceRowsFromText(text, config, context, sourceKey) {
     fromSender.push(guessed);
     if (!guessed && fileVendor == null) fileVendor = vendorHit.value;
     var fields = explained.fields;
+    // Not a column of the sheet: classifyInvoice reads it.
+    fields.invoice_numbers = invoiceNumbersIn(docs[i].text, config);
     if (many) {
       var note = 'pages ' + docs[i].range;
       fields.notes = fields.notes ? String(fields.notes) + '\n' + note : note;
@@ -1766,6 +1814,7 @@ function reclassifyRows(rows, settings, textOf, wanted, version) {
     for (var n = 0; n < names.length; n++) fields[names[n]] = row[names[n]];
     fields.status = '';
     fields.notes = withoutClassifyNotes_(row.notes);
+    fields.invoice_numbers = invoiceNumbersIn(documentTextOf_(row.source, text, settings) || '', settings);
     var single = perFile[driveFileKey_(row.file_link)] === 1;
     var notice = single
       ? noticeWithoutInvoice(text) || notInvoiceNotice(text, fields, settings, rowSourceKind_(row.source))
@@ -1914,6 +1963,8 @@ function notInvoiceNotice(text, fields, config, source) {
   return null;
 }
 
+var SEVERAL_INVOICES_REASON = 'several invoices in one file: ';
+
 function classifyInvoice(fields, config, existing) {
   var settings = config || {};
   var doc = fields || {};
@@ -1925,6 +1976,9 @@ function classifyInvoice(fields, config, existing) {
   if (repeated) {
     return { status: 'DUPLICATE', reasons: [duplicateReason_(repeated, doc)] };
   }
+  // One row holds one total and one date, so a person has to look.
+  var numbers = doc.invoice_numbers || [];
+  if (numbers.length > 1) reasons.push(SEVERAL_INVOICES_REASON + numbers.slice(0, 10).join(', '));
   if (!doc.doc_type) reasons.push('document type was not found');
   var before = doc.amount_before_vat;
   var vat = doc.vat_amount;
@@ -2029,6 +2083,7 @@ if (typeof module !== 'undefined') {
     reclassifyRows: reclassifyRows,
     fillEmptyFields: fillEmptyFields,
     amountChoices: amountChoices,
+    invoiceNumbersIn: invoiceNumbersIn,
     autoStatusValue: autoStatusValue,
     withoutClassifyNotes_: withoutClassifyNotes_,
     rowSourceKind_: rowSourceKind_,

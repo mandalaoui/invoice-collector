@@ -8,6 +8,7 @@ const mailboxes = require('../src/mailboxes.js');
 
 // Apps Script shares one scope: review.js calls report.js as globals.
 global.reviewItemView = report.reviewItemView;
+global.severalInvoicesText = report.severalInvoicesText;
 global.canonicalDate_ = report.canonicalDate_;
 global.driveIdFromLink = report.driveIdFromLink;
 global.messageIdFromSource = require('../src/sheet.js').messageIdFromSource;
