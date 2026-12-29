@@ -386,13 +386,14 @@ function sheetDateValue(value) {
 }
 
 function invoiceNumberFormat(key) {
-  if (key === 'doc_date') return SHEET_DATE_FORMAT;
+  if (key === 'doc_date' || key === 'mail_date') return SHEET_DATE_FORMAT;
   if (
     key === 'vendor_id' ||
     key === 'doc_number' ||
     key === 'allocation_number' ||
     key === 'source' ||
-    key === 'extract_version'
+    key === 'extract_version' ||
+    key === 'pdf_pages'
   ) {
     return '@';
   }
@@ -414,7 +415,7 @@ function buildInvoiceRow(entry) {
   return INVOICE_HEADERS.map(function (key) {
     var value = source[key];
     if (value == null || value === '') return '';
-    if (key === 'doc_date') return sheetDateValue(value);
+    if (key === 'doc_date' || key === 'mail_date') return sheetDateValue(value);
     return sheetTextCell(value);
   });
 }

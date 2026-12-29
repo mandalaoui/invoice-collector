@@ -78,7 +78,9 @@ test('workbook tabs and invoice headers match the spec', () => {
     'notes',
     'extract_version',
     'mailbox',
-    'auto_status'
+    'auto_status',
+    'mail_date',
+    'pdf_pages'
   ]);
   assert.deepEqual(config.headersFor('AnswerKey'), config.headersFor('Invoices'));
   assert.ok(config.headersFor('RunLog').indexOf('mode') !== -1);

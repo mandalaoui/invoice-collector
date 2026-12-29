@@ -9,6 +9,8 @@ const mailboxes = require('../src/mailboxes.js');
 // Apps Script shares one scope: review.js calls report.js as globals.
 global.reviewItemView = report.reviewItemView;
 global.severalInvoicesText = report.severalInvoicesText;
+global.pagesFromNote = report.pagesFromNote;
+global.parsePageList = report.parsePageList;
 global.canonicalDate_ = report.canonicalDate_;
 global.driveIdFromLink = report.driveIdFromLink;
 global.messageIdFromSource = require('../src/sheet.js').messageIdFromSource;
@@ -146,7 +148,7 @@ test('typed fields are checked, and only what changed is written', () => {
   assert.deepEqual(change({ total: '0' }), { total: 0 });
   assert.throws(() => change({ total: 'abc' }), /לא תקין/);
   assert.throws(() => change({ total: '10', vat_amount: '18' }), /גדול/);
-  assert.throws(() => change({ doc_date: '2026-10-03' }), /ייצא מהחבילה/);
+  assert.throws(() => change({ doc_date: '2026-09-03' }), /ייצא מהחבילה/);
   assert.throws(() => change({ doc_date: '2026-11-31' }), /תאריך לא תקין/);
 });
 
@@ -171,5 +173,5 @@ test('typed suggestions are checked, and a wrong value is dropped and named', ()
     { source: 'a#0', fields: { vendor_name: 'דמה בע"מ', doc_date: '2026-11-03', doc_number: '20417', total: '1180.00', vat_amount: '180', currency: 'ILS' }, dropped: [] },
     { source: 'b#0', fields: { total: '12.5' }, dropped: [] }
   ]);
-  assert.deepEqual(parse('a#0 | | 2026-10-03 | | about 5 | | NIS'), [{ source: 'a#0', fields: {}, dropped: ['תאריך 2026-10-03', 'סה"כ about 5'] }]);
+  assert.deepEqual(parse('a#0 | | 2026-09-03 | | about 5 | | NIS'), [{ source: 'a#0', fields: {}, dropped: ['תאריך 2026-09-03', 'סה"כ about 5'] }]);
 });

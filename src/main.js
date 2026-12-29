@@ -54,6 +54,7 @@ function bodyPdfFailedRow(plan, sourceKey, error) {
   return {
     vendor_name: plan.vendor || '',
     doc_date: plan.date || '',
+    mail_date: plan.date || '',
     status: 'REVIEW',
     notes: 'review: email body was not saved as a PDF, open the mail in Gmail (message ' + plan.messageId + '): ' + text,
     source: sourceKey,
@@ -156,6 +157,7 @@ function storeClientPlan_(plan, month, settings, existing, folder, config, mailb
     if (!fields.source) fields.source = sourceKey;
     fields.file_link = file.getUrl();
     fields.mailbox = mailbox || '';
+    fields.mail_date = plan.date || '';
     // A file split into several invoices has a title on each, so only a
     // single document can turn out to be no invoice at all.
     var notice =
@@ -1021,6 +1023,8 @@ function runMonthlyJobLocked_(monthOverride, startedAt) {
 
 function publishMonth_(config, month, collected, mailboxes) {
   var me = mailboxes && mailboxes.length ? mailboxes[0] : '';
+  noteRunStep_('pack: mail dates');
+  fillMailDates_(me);
   noteRunStep_('pack: sort again');
   reclassifyPack_(config, month, mailboxes || []);
   var invoices = rowsForPack(rowsForMonth(readInvoiceRows(), month), mailboxes || []);
@@ -1066,6 +1070,60 @@ function publishMonth_(config, month, collected, mailboxes) {
     folderUrl: folder.getUrl(),
     sheetUrl: sheetUrl
   };
+}
+
+/** Stored rows of `me` with no mail_date, newest first: message id -> its sources. Pure. */
+function rowsWithoutMailDate(rows, me) {
+  var owner = String(me || '').trim().toLowerCase();
+  var byMessage = {};
+  var order = [];
+  for (var i = (rows || []).length - 1; i >= 0; i--) {
+    var row = rows[i];
+    if (!owner || String(row.mailbox || '').trim().toLowerCase() !== owner || row.mail_date) continue;
+    var id = messageIdFromSource(row.source);
+    if (!id) continue;
+    if (!byMessage[id]) {
+      byMessage[id] = [];
+      order.push(id);
+    }
+    byMessage[id].push(String(row.source));
+  }
+  return order.map(function (id) {
+    return { id: id, sources: byMessage[id] };
+  });
+}
+
+var MAIL_DATES_BUDGET_MS = 60 * 1000;
+
+/**
+ * Rows saved before mail_date existed get the date their mail arrived, once.
+ * Only the runner's own mail is open to them. A mail that is gone, or was not
+ * reached in time, leaves its row on the document's date as before.
+ * @return {number} rows filled
+ */
+function fillMailDates_(me) {
+  var list = rowsWithoutMailDate(readInvoiceRows(), me);
+  var zone = Session.getScriptTimeZone();
+  var until = Date.now() + MAIL_DATES_BUDGET_MS;
+  var fills = [];
+  var missed = 0;
+  for (var i = 0; i < list.length; i++) {
+    if (Date.now() > until) {
+      missed += list.length - i;
+      break;
+    }
+    try {
+      var date = Utilities.formatDate(GmailApp.getMessageById(list[i].id).getDate(), zone, 'yyyy-MM-dd');
+      list[i].sources.forEach(function (source) {
+        fills.push({ source: source, fields: { mail_date: date } });
+      });
+    } catch (ignore) {
+      missed++;
+    }
+  }
+  writeFilledFields(fills);
+  if (list.length) Logger.log('Mail dates: %s rows filled, %s mails not read', fills.length, missed);
+  return fills.length;
 }
 
 /**
@@ -1198,6 +1256,7 @@ function listMonthlyTriggers() {
 
 if (typeof module !== 'undefined') {
   module.exports = {
+    rowsWithoutMailDate: rowsWithoutMailDate,
     monthlyTriggerSpec: monthlyTriggerSpec,
     splitStoredPlans: splitStoredPlans,
     remainingMessageCount: remainingMessageCount,

@@ -42,6 +42,8 @@ Once a month, collect all expense invoices/receipts (20–100) from the business
 | file_link | Drive link of the original |
 | confidence | 0–1 |
 | status | OK / REVIEW / NEEDS_MANUAL / NOT_INVOICE / DUPLICATE |
+| mail_date | the day the mail arrived; decides the month |
+| pdf_pages | pages that go into the merged PDF, chosen by a person (`1,3`, or `all`; empty = all). The original keeps every page |
 
 ## Modes (switch in Settings: `mode = deterministic | local_ai | compare`)
 - **deterministic** (default): OCR + rules only. Cost 0.

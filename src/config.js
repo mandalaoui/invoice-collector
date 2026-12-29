@@ -32,7 +32,12 @@ var INVOICE_HEADERS = [
   'mailbox',
   // What the system set, "<CLASSIFY_VERSION>:<status>". A status that differs
   // from it was changed by a person and is kept when the rows are sorted again.
-  'auto_status'
+  'auto_status',
+  // When the mail arrived. It decides the month a row belongs to (rowInMonth_).
+  'mail_date',
+  // Pages of the file that go into the merged PDF, chosen by a person on the
+  // review page: '1,3', or 'all'. Empty: all. The original keeps every page.
+  'pdf_pages'
 ];
 
 var RUN_LOG_HEADERS = [

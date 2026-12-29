@@ -6,7 +6,7 @@
  * stored rows again from the OCR cache, in one short run.
  */
 var EXTRACT_VERSION = '12';
-var CLASSIFY_VERSION = '3';
+var CLASSIFY_VERSION = '4';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -420,6 +420,26 @@ function inCollectMonth_(token, month) {
   var parts = dateParts_(token);
   if (!parts || !/^\d{4}-\d{2}$/.test(month || '')) return false;
   return parts.year === Number(month.slice(0, 4)) && parts.month === Number(month.slice(5, 7));
+}
+
+/**
+ * How many months `value` (a cell's Date or a written date) is before
+ * `month`: 0 the same month, 1 the one before, negative later. Null when
+ * either is not known.
+ */
+function monthsBefore_(value, month) {
+  if (!/^\d{4}-\d{2}$/.test(month || '')) return null;
+  var parts = Object.prototype.toString.call(value) === '[object Date]'
+    ? isNaN(value.getTime()) ? null : { year: value.getFullYear(), month: value.getMonth() + 1 }
+    : dateParts_(String(value == null ? '' : value).trim());
+  if (!parts) return null;
+  return (Number(month.slice(0, 4)) - parts.year) * 12 + Number(month.slice(5, 7)) - parts.month;
+}
+
+/** Dated in the month or the one before: a bill for October arrives in November. */
+function nearCollectMonth_(value, month) {
+  var before = monthsBefore_(value, month);
+  return before === 0 || before === 1;
 }
 
 function stripDates_(line) {
@@ -1445,7 +1465,7 @@ function explainInvoice(text, config, context) {
   };
   var score = 0;
   if (fields.total != null) score += 0.25;
-  if (docDate.value && inCollectMonth_(docDate.value, settings.month)) score += 0.2;
+  if (docDate.value && nearCollectMonth_(docDate.value, settings.month)) score += 0.2;
   if (fields.doc_number) score += 0.15;
   if (fields.vendor_id) score += 0.15;
   if (vatCheckPasses_(before.value, vat.value, total.value, settings.vat_rate, settings.amount_tolerance)) score += 0.15;
@@ -1529,8 +1549,9 @@ var FILL_FIELDS_ = ['vendor_id', 'doc_type', 'doc_number', 'doc_date', 'allocati
  * Empty fields that today's rules can read from the saved text. A cell that
  * holds something is never replaced, and the status is not touched here, so
  * what a person decided or typed stays. Amounts are filled only when they
- * agree with a total already on the row; a date only inside the month, so no
- * row leaves the pack by itself. Pure.
+ * agree with a total already on the row; a date only inside the month (or the
+ * one before, when the mail arrived in the month), so no row leaves the pack
+ * by itself. Pure.
  * @param {Array<Object>} rows
  * @param {Object} settings with the month
  * @param {function(Object): (string|null)} textOf
@@ -1553,7 +1574,9 @@ function fillEmptyFields(rows, settings, textOf, wanted) {
     var fields = {};
     FILL_FIELDS_.forEach(function (field) {
       if (!empty(row[field]) || empty(now[field])) return;
-      if (field === 'doc_date' && !inCollectMonth_(now[field], settings.month)) return;
+      // The mail's month keeps the row in the pack; without it only a date in the month does.
+      var arrived = monthsBefore_(row.mail_date, settings.month) === 0;
+      if (field === 'doc_date' && !(arrived ? nearCollectMonth_ : inCollectMonth_)(now[field], settings.month)) return;
       fields[field] = now[field];
     });
     if (now.total != null && (empty(row.total) || moneyClose_(Number(row.total), now.total, settings.amount_tolerance))) {
@@ -1979,6 +2002,9 @@ function classifyInvoice(fields, config, existing) {
   // One row holds one total and one date, so a person has to look.
   var numbers = doc.invoice_numbers || [];
   if (numbers.length > 1) reasons.push(SEVERAL_INVOICES_REASON + numbers.slice(0, 10).join(', '));
+  if (monthsBefore_(doc.doc_date, settings.month) != null && !nearCollectMonth_(doc.doc_date, settings.month)) {
+    reasons.push('document date is not in this month or the one before');
+  }
   if (!doc.doc_type) reasons.push('document type was not found');
   var before = doc.amount_before_vat;
   var vat = doc.vat_amount;

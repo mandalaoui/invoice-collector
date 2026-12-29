@@ -82,7 +82,10 @@ function reviewFieldChanges(row, sent, month) {
     var parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
     var real = parts && new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]));
     if (!real || real.getDate() !== Number(parts[3])) throw new Error('התאריך לא תקין');
-    if (date.slice(0, 7) !== month) throw new Error('התאריך לא בחודש ' + month + ', ולכן המסמך ייצא מהחבילה. בדקו אותו, או השאירו את התאריך ריק');
+    // The mail's month keeps the row in the pack, whatever the document's date.
+    if (date.slice(0, 7) !== month && canonicalDate_(row && row.mail_date).slice(0, 7) !== month) {
+      throw new Error('התאריך לא בחודש ' + month + ' ומועד המייל עוד לא נשמר, ולכן המסמך ייצא מהחבילה. לחצו "עדכן את החבילה עכשיו", רעננו את הדף ונסו שוב');
+    }
     out.doc_date = date;
   }
   [['total', 'סה"כ'], ['vat_amount', 'מע"מ']].forEach(function (pair) {
@@ -160,11 +163,66 @@ function reviewPageItems(rows, me, helpOf) {
       fields: fields,
       read: read,
       choices: help.choices || [],
+      mailDate: reviewShownDate_(row.mail_date),
+      pages: (pagesFromNote(row.notes) || {}).pages || 0,
+      suggested: (pagesFromNote(row.notes) || {}).suggested || [],
+      keep: parsePageList(row.pdf_pages) || [],
       mailbox: box,
       editable: mine
     });
   }
   return items;
+}
+
+/** YYYY-MM-DD as DD/MM/YYYY, or ''. */
+function reviewShownDate_(value) {
+  var date = canonicalDate_(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.split('-').reverse().join('/') : '';
+}
+
+/**
+ * The runner's own files in the merged PDF that have more than one page, for
+ * the list under the cards: the person can leave a page out. The page counts
+ * come from the notes the last pack wrote. One entry per file. Pure.
+ * @param {Array<Object>} rows rowsForPack(rowsForMonth(...))
+ * @param {string} me the runner
+ */
+function packPageItems(rows, me) {
+  var owner = String(me || '').trim().toLowerCase();
+  var seen = {};
+  var items = [];
+  (rows || []).forEach(function (row) {
+    var box = String(row.mailbox || '').trim().toLowerCase();
+    var fileId = driveIdFromLink(row.file_link) || '';
+    var pages = pagesFromNote(row.notes);
+    if (String(row.status || '').trim() !== 'OK' || (box && box !== owner) || !fileId || !pages || seen[fileId]) return;
+    seen[fileId] = true;
+    var view = reviewItemView(row);
+    items.push({
+      source: String(row.source || ''),
+      vendor: view.vendor,
+      date: reviewShownDate_(row.doc_date),
+      total: view.total,
+      fileId: fileId,
+      pages: pages.pages,
+      suggested: pages.suggested,
+      keep: parsePageList(row.pdf_pages) || []
+    });
+  });
+  return items;
+}
+
+/**
+ * The pdf_pages cell for the pages a person ticked. All of them is 'all'.
+ * Throws, in Hebrew, when none is left. Pure.
+ */
+function pdfPagesValue(keep, count) {
+  var total = Number(count);
+  if (!(total >= 1)) throw new Error('מספר העמודים לא ידוע');
+  var list = parsePageList((keep || []).join(',')) || [];
+  if (!list.length) throw new Error('צריך להשאיר לפחות עמוד אחד. אם כל הקובץ מיותר, לוחצים "לא חשבונית"');
+  if (list[list.length - 1] > total) throw new Error('אין בקובץ עמוד ' + list[list.length - 1]);
+  return list.length === total ? 'all' : list.join(',');
 }
 
 /**
@@ -223,7 +281,8 @@ function missingItemLines(items) {
 /**
  * Claude's suggestions as pasted on the page by the runner, one file per line:
  * "id | vendor | YYYY-MM-DD | number | total | vat | currency"; an empty cell
- * suggests nothing. A value that does not check is dropped and named. Runs in
+ * suggests nothing. A value that does not check is dropped and named; a date
+ * has to be in the month or the one before. Runs in
  * the page (its source is put in the page's script), so it uses no other
  * function. Pure.
  * @return {Array<{source: string, fields: Object, dropped: string[]}>}
@@ -239,7 +298,8 @@ function parseSuggestions(text, month) {
     var dropped = [];
     if (cells[1]) fields.vendor_name = cells[1].slice(0, 120);
     if (cells[2]) {
-      if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(cells[2]) && cells[2].slice(0, 7) === month) fields.doc_date = cells[2];
+      var before = (Number(month.slice(0, 4)) - Number(cells[2].slice(0, 4))) * 12 + Number(month.slice(5, 7)) - Number(cells[2].slice(5, 7));
+      if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(cells[2]) && (before === 0 || before === 1)) fields.doc_date = cells[2];
       else dropped.push('תאריך ' + cells[2]);
     }
     if (cells[3]) fields.doc_number = cells[3].slice(0, 120);
@@ -315,6 +375,8 @@ function reviewPageHtml(info) {
     '.state.bad{color:#b71c1c;font-weight:bold}' +
     'button:disabled{opacity:.6;cursor:default}.state{font-size:14px;color:#555;min-height:1.5em}' +
     '#pack{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px 16px;margin:0 0 16px}' +
+    '.pages{margin:10px 0;padding:8px;border:1px solid #ddd;border-radius:6px}.pages label{display:inline-block;margin:4px 0 4px 14px}.pages input{width:18px;height:18px;vertical-align:middle}' +
+    '#files details{background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px 16px;margin:0 0 8px}#files summary{cursor:pointer}#files iframe{width:100%;height:640px;border:0}' +
     '.open{display:inline-block;margin-top:8px}</style></head><body>';
   var email = reviewEscape_(source.email || '');
   if (source.noAccess) {
@@ -329,8 +391,8 @@ function reviewPageHtml(info) {
     '<div>החשבון: <b dir="ltr">' + email + '</b>. <span id="count"></span></div></header>' +
     '<main><div id="pack"></div><details id="suggest"><summary>הצעות של Claude לשדות חסרים</summary>' +
     '<p>מדביקים כאן את השורות ש-Claude נתן בשיחה, שורה לכל מסמך. ההצעות ממלאות רק שדות ריקים ולא נשמרות, עד שמשווים לקובץ ולוחצים "חשבונית".</p>' +
-    '<textarea id="lines" dir="ltr" spellcheck="false"></textarea><br><button type="button" id="fill">מלא את ההצעות בכרטיסים</button><p id="filled"></p></details><div id="cards"></div></main>' +
-    '<script>var DATA=' + reviewJson_({ month: source.month || '', items: source.items || [] }) + ';' +
+    '<textarea id="lines" dir="ltr" spellcheck="false"></textarea><br><button type="button" id="fill">מלא את ההצעות בכרטיסים</button><p id="filled"></p></details><div id="cards"></div><div id="files"></div></main>' +
+    '<script>var DATA=' + reviewJson_({ month: source.month || '', items: source.items || [], files: source.files || [] }) + ';' +
     reviewPageScript_() +
     '</script></body></html>'
   );
@@ -340,7 +402,7 @@ function reviewPageScript_() {
   return [
     'var LABELS={invoice:"חשבונית",not_invoice:"לא חשבונית",review:"השאר לבדיקה"};',
     'var DONE={invoice:"הוחלט: חשבונית, תיכנס לחבילה",not_invoice:"הוחלט: לא חשבונית, לא תיכנס",review:"מחכה להחלטה"};',
-    'var updating=false,updated=false;',
+    'var updating=false,updated=false,saving=0,waitingPack=false;',
     'function el(tag,attrs,text){var e=document.createElement(tag);for(var k in attrs||{})e.setAttribute(k,attrs[k]);if(text!=null)e.textContent=text;return e;}',
     'function mine(){return DATA.items.filter(function(i){return i.editable;});}',
     'function left(){return mine().filter(function(i){return i.decision==="review";}).length;}',
@@ -356,9 +418,11 @@ function reviewPageScript_() {
     '  if(item.mailLink)np.appendChild(el("a",{href:item.mailLink,target:"_blank",rel:"noopener"},"פתיחת המייל ב-Gmail"));pv.appendChild(np);}',
     ' c.appendChild(pv);var f=el("div",{"class":"facts"});var dl=el("dl");',
     ' if(item.editable)inputs(item,f);else [["ספק",item.vendor],["תאריך",item.date],["סכום",item.total]].forEach(function(p){dl.appendChild(el("dt",{},p[0]));dl.appendChild(el("dd",{},p[1]||"—"));});',
+    ' if(item.mailDate)f.appendChild(el("p",{},"המייל הגיע ב-"+item.mailDate));',
     ' f.appendChild(dl);if(item.reason)f.appendChild(el("p",{"class":"reason"},"למה לבדיקה: "+item.reason));',
     ' if(item.link){f.appendChild(el("a",{href:item.link,target:"_blank",rel:"noopener","class":"open"},"פתיחת הקובץ בלשונית חדשה"));f.appendChild(el("br"));}',
     ' if(item.mailLink){f.appendChild(el("a",{href:item.mailLink,target:"_blank",rel:"noopener","class":"open"},"פתיחת המייל ב-Gmail"));}',
+    ' if(item.editable&&item.fileId)f.appendChild(pagesBox(item));',
     ' var btns=el("div");btns.style.marginTop="12px";',
     ' if(item.editable){["invoice","not_invoice","review"].forEach(function(d){var b=el("button",{"class":d},LABELS[d]);b.dataset.d=d;b.onclick=function(){decide(item,d,c);};btns.appendChild(b);});}',
     ' else btns.appendChild(el("p",{},"הקובץ של "+item.mailbox+": הוא מחליט עליו."));',
@@ -372,9 +436,30 @@ function reviewPageScript_() {
     '   item.choices.forEach(function(v){var b=el("button",{type:"button","class":"pick",dir:"ltr"},v.toFixed(2));b.onclick=function(){n.value=v.toFixed(2);n.oninput();};box.appendChild(b);});f.appendChild(box);}',
     '  var cw=el("label",{"class":"f"});cw.appendChild(el("span",{},"מטבע"));var cs=el("select",{name:"currency"});[["ILS","₪"],["USD","$"],["EUR","€"],["GBP","£"]].forEach(function(o){var op=el("option",{value:o[0]},o[1]);if(item.fields.currency===o[0])op.selected=true;cs.appendChild(op);});',
     '  cw.appendChild(cs);f.appendChild(cw);}});}',
-    'function sent(c){var o={};Array.prototype.forEach.call(c.querySelectorAll("input,select"),function(n){o[n.name]=n.value;});return o;}',
-    'function say(c,text){var s=c.querySelector(".state");s.className="state bad";s.textContent=text;}',
-    'function warnings(item,v){var w=[];if(!item.fileId)w.push("לא נשמר קובץ, ולכן לא יהיה לו עמוד ב-PDF");if(!v.doc_date)w.push("אין תאריך");return w.join(", ");}',
+    'function sent(c){var o={};Array.prototype.forEach.call(c.querySelectorAll("input[name],select"),function(n){o[n.name]=n.value;});return o;}',
+    'function say(c,text){var s=c.querySelector(".facts>.state");s.className="state bad";s.textContent=text;}',
+    'function warnings(item,v){var w=[];if(!item.fileId)w.push("לא נשמר קובץ, ולכן לא יהיה לו עמוד ב-PDF");if(!v.doc_date)w.push("אין תאריך");else if(!near(v.doc_date))w.push("תאריך המסמך לא מהחודש הזה ולא מהקודם לו");return w.join(", ");}',
+    'function near(d){var n=(DATA.month.slice(0,4)-d.slice(0,4))*12+(DATA.month.slice(5,7)-d.slice(5,7));return n===0||n===1;}',
+    // The pages of one file that go into the merged PDF. Each tick is saved at once.
+    'function pagesBox(item){var box=el("div",{"class":"pages"});var note=el("div",{"class":"state"});',
+    ' function draw(){box.innerHTML="";box.appendChild(el("div",{},"עמודים ב-PDF לרואה החשבון (הקובץ המקורי נשאר שלם):"));var ticks=[];',
+    '  for(var n=1;n<=item.pages;n++){var l=el("label");var t=el("input",{type:"checkbox","data-page":n});t.checked=!item.keep.length||item.keep.indexOf(n)>=0;t.onchange=save;ticks.push(t);l.appendChild(t);l.appendChild(document.createTextNode(" עמוד "+n));box.appendChild(l);}',
+    '  if(item.suggested.length&&item.suggested.length<item.pages){var b=el("button",{type:"button","class":"pick"},"השאר רק עמודים "+item.suggested.join(", ")+" (בהם נמצאו פרטי חשבונית)");b.onclick=function(){ticks.forEach(function(t,i){t.checked=item.suggested.indexOf(i+1)>=0;});save();};box.appendChild(el("br"));box.appendChild(b);}',
+    '  box.appendChild(note);',
+    '  function save(){var keep=[];ticks.forEach(function(t,i){if(t.checked)keep.push(i+1);});var was=item.keep;',
+    '   function back(text){ticks.forEach(function(t,i){t.checked=!was.length||was.indexOf(i+1)>=0;});note.className="state bad";note.textContent=text;}',
+    '   if(updating){back("החבילה מתעדכנת עכשיו. אפשר לשנות כשהיא תסתיים.");return;}',
+    '   if(!keep.length){back("צריך להשאיר לפחות עמוד אחד. אם כל הקובץ מיותר, לוחצים על לא חשבונית.");return;}',
+    '   saving++;ticks.forEach(function(t){t.disabled=true;});note.className="state";note.textContent="שומר...";',
+    '   function end(){saving--;ticks.forEach(function(t){t.disabled=false;});if(!saving&&waitingPack){waitingPack=false;updatePack();}}',
+    '   google.script.run.withSuccessHandler(function(){item.keep=keep.length===item.pages?[]:keep;note.textContent="נשמר. ה-PDF ישתנה כשהחבילה תתעדכן.";end();}).withFailureHandler(function(e){back("לא נשמר: "+(e&&e.message?e.message:e));end();}).setPdfPages(DATA.month,item.source,keep,item.pages);}}',
+    ' if(item.pages>1)draw();else{var ask=el("button",{type:"button","class":"pick"},"בחירת עמודים ל-PDF");ask.onclick=function(){ask.disabled=true;note.className="state";note.textContent="סופר עמודים...";',
+    '   google.script.run.withSuccessHandler(function(r){item.pages=r.pages;item.suggested=r.suggested;if(r.pages>1){note.textContent="";draw();}else note.textContent="בקובץ יש עמוד אחד.";}).withFailureHandler(function(e){ask.disabled=false;note.className="state bad";note.textContent="לא נקרא: "+(e&&e.message?e.message:e);}).myFilePages(DATA.month,item.source);};box.appendChild(ask);box.appendChild(note);}',
+    ' return box;}',
+    'function drawFiles(){var shown={};DATA.items.forEach(function(i){if(i.editable&&i.fileId)shown[i.fileId]=true;});var list=DATA.files.filter(function(f){return !shown[f.fileId];});if(!list.length)return;',
+    ' var h=document.getElementById("files");h.appendChild(el("h1",{},"קבצים בחבילה עם יותר מעמוד אחד ("+list.length+")"));h.appendChild(el("p",{},"לא חובה. פותחים קובץ כדי להוציא ממנו עמודים מיותרים, ובסוף לוחצים על עדכן את החבילה עכשיו."));',
+    ' list.forEach(function(f){var d=el("details");d.appendChild(el("summary",{},[f.vendor||"ללא ספק",f.date,f.total,f.keep.length?f.keep.length+" מתוך "+f.pages+" עמודים":f.pages+" עמודים"].filter(Boolean).join(" · ")));',
+    '  d.ontoggle=function(){if(!d.open||d.ready)return;d.ready=true;d.appendChild(pagesBox(f));d.appendChild(el("iframe",{src:"https://drive.google.com/file/d/"+encodeURIComponent(f.fileId)+"/preview"}));};h.appendChild(d);});}',
     parseSuggestions.toString(),
     'function fillSuggestions(){var n=0,off=0;parseSuggestions(document.getElementById("lines").value,DATA.month).forEach(function(s){',
     ' var item=mine().filter(function(i){return i.source===s.source;})[0];var c=item&&document.getElementById("c_"+item.source);if(!c){off++;return;}',
@@ -385,21 +470,21 @@ function reviewPageScript_() {
     ' document.getElementById("filled").textContent="הצעות מולאו ב-"+n+" מסמכים"+(off?". "+off+" שורות לא התאימו לכרטיס":"")+". שום דבר עוד לא נשמר.";}',
     'function paint(item,c){c.className="card"+(item.decision==="invoice"?" done":item.decision==="not_invoice"?" not":"");',
     ' Array.prototype.forEach.call(c.querySelectorAll("button[data-d]"),function(b){b.classList.toggle("on",b.dataset.d===item.decision);});',
-    ' var s=c.querySelector(".state");s.className="state";s.textContent=item.editable?DONE[item.decision]||"":"";}',
-    'function decide(item,d,c){if(updating){c.querySelector(".state").textContent="החבילה מתעדכנת עכשיו. אפשר לשנות כשהיא תסתיים.";return;}var before=item.decision;var values=sent(c);',
+    ' var s=c.querySelector(".facts>.state");s.className="state";s.textContent=item.editable?DONE[item.decision]||"":"";}',
+    'function decide(item,d,c){if(updating){c.querySelector(".facts>.state").textContent="החבילה מתעדכנת עכשיו. אפשר לשנות כשהיא תסתיים.";return;}var before=item.decision;var values=sent(c);',
     ' if(d==="invoice"){if(!values.total.trim()){say(c,"חסר סה\\"כ. ממלאים אותו ואז לוחצים שוב על חשבונית.");c.querySelector("input[name=total]").focus();return;}',
     '  var warn=warnings(item,values);if(warn&&item.warned!==warn){item.warned=warn;say(c,"שימו לב: "+warn+". כדי לאשר בכל זאת, לוחצים שוב על חשבונית.");return;}}',
-    ' var st=c.querySelector(".state");st.textContent="שומר...";',
+    ' var st=c.querySelector(".facts>.state");st.textContent="שומר...";',
     ' Array.prototype.forEach.call(c.querySelectorAll("button"),function(b){b.disabled=true;});',
     ' google.script.run.withSuccessHandler(function(){item.decision=d;item.fields=values;done();if(d==="invoice"&&before===d)st.textContent="הפרטים נשמרו. כדי שייכנסו לטיוטה, מעדכנים את החבילה.";}).withFailureHandler(function(e){item.decision=before;done();say(c,"לא נשמר: "+(e&&e.message?e.message:e));})',
     ' .setReviewDecision(DATA.month,item.source,d,values);',
     ' function done(){Array.prototype.forEach.call(c.querySelectorAll("button"),function(b){b.disabled=false;});paint(item,c);drawCount();',
     '  if(item.decision!==before&&mine().length&&!left())updatePack();}}',
-    'function updatePack(){if(updating)return;updating=true;drawPack("מעדכן את החבילה: ה-PDF הממוזג והטיוטה. זה לוקח דקה עד שלוש, אפשר להשאיר את הדף פתוח.");',
+    'function updatePack(){if(updating)return;if(saving){waitingPack=true;return;}updating=true;drawPack("מעדכן את החבילה: ה-PDF הממוזג והטיוטה. זה לוקח דקה עד שלוש, אפשר להשאיר את הדף פתוח.");',
     ' google.script.run.withSuccessHandler(function(r){updating=false;updated=!!(r&&r.ok);',
-    '  drawPack(r&&r.ok?"החבילה עודכנה: "+r.documents+" מסמכים בחבילה"+(r.review?", "+r.review+" עדיין לבדיקה":"")+(r.noTotal?". שימו לב: "+r.noTotal+" מסמכים בחבילה בלי סה\\"כ, והם נספרים כ-0":"")+". הטיוטה לא נשלחה.":(r&&r.message)||"החבילה לא עודכנה.",r&&r.ok?[["הטיוטה ב-Gmail",r.draftUrl],["ה-PDF הממוזג",r.pdfUrl]]:[]);})',
+    '  drawPack(r&&r.ok?"החבילה עודכנה: "+r.documents+" מסמכים בחבילה"+(r.review?", "+r.review+" עדיין לבדיקה":"")+(r.noTotal?". שימו לב: "+r.noTotal+" מסמכים בחבילה בלי סה\\"כ, והם נספרים כ-0":"")+". הטיוטה לא נשלחה."+(r.review>left()?" יש מסמכים לבדיקה שלא מופיעים כאן: צריך לרענן את הדף.":""):(r&&r.message)||"החבילה לא עודכנה.",r&&r.ok?[["הטיוטה ב-Gmail",r.draftUrl],["ה-PDF הממוזג",r.pdfUrl]]:[]);})',
     ' .withFailureHandler(function(e){updating=false;drawPack("החבילה לא עודכנה: "+(e&&e.message?e.message:e));}).updateMyPack(DATA.month);}',
-    'var list=document.getElementById("cards");DATA.items.forEach(function(i){list.appendChild(card(i));});drawCount();drawPack();',
+    'var list=document.getElementById("cards");DATA.items.forEach(function(i){list.appendChild(card(i));});drawFiles();drawCount();drawPack();',
     'document.getElementById("fill").onclick=fillSuggestions;if(!mine().length)document.getElementById("suggest").style.display="none";'
   ].join('\n');
 }
@@ -470,7 +555,11 @@ function reviewPageOutput_(month) {
   try {
     checkSharedAccess_();
     if (!info.month) info.error = 'אין חודש: מוסיפים לקישור ‎&month=YYYY-MM';
-    else info.items = reviewPageItems(myPackRows_(info.month), email, reviewHelp_(info.month));
+    else {
+      var rows = myPackRows_(info.month);
+      info.items = reviewPageItems(rows, email, reviewHelp_(info.month));
+      info.files = packPageItems(rows, email);
+    }
   } catch (error) {
     info.noAccess = /גישה|access/i.test(String(error && error.message));
     info.error = String(error && error.message ? error.message : error);
@@ -502,6 +591,54 @@ function setReviewDecision(month, source, decision, sent) {
   }
   if (!writeInvoiceClassification([change])) throw new Error('the row was not found in the sheet');
   return { ok: true, status: change.status };
+}
+
+/** The runner's own row of `source` in the month's pack, with its file, or throws. */
+function myFileRow_(month, source) {
+  if (!/^\d{4}-\d{2}$/.test(String(month || ''))) throw new Error('month must be YYYY-MM');
+  var me = currentMailbox_();
+  checkSharedAccess_();
+  var row = myPackRows_(month).filter(function (item) {
+    var box = String(item.mailbox || '').trim().toLowerCase();
+    return String(item.source || '') === String(source || '') && (!box || box === me.toLowerCase());
+  })[0];
+  if (!row || !driveIdFromLink(row.file_link)) throw new Error('the file is not in your pack for ' + month);
+  return row;
+}
+
+/** Page button: how many pages the file has, and which hold invoice details. Reads only. */
+function myFilePages(month, source) {
+  var file = DriveApp.getFileById(driveIdFromLink(myFileRow_(month, source).file_link));
+  var bytes = bytesReadyForMerge_(bytesForMergeCopy_(file), file.getName());
+  var count = pdfPageCount(bytes);
+  var texts = [];
+  try {
+    texts = extractPdfPageTexts(bytes);
+  } catch (ignore) {
+    // Only for the suggestion.
+  }
+  return { pages: count, suggested: texts.length === count ? suggestedPages(texts, keywordPages(texts, getConfig())) : [] };
+}
+
+/**
+ * Page tick: which pages of a file go into the merged PDF. Writes pdf_pages
+ * on the runner's rows of that file (a file with several invoices has a few);
+ * the file in Drive is not touched.
+ */
+function setPdfPages(month, source, keep, count) {
+  var fileId = driveIdFromLink(myFileRow_(month, source).file_link);
+  var value = pdfPagesValue(keep, count);
+  var me = currentMailbox_().toLowerCase();
+  var fills = myPackRows_(month)
+    .filter(function (row) {
+      var box = String(row.mailbox || '').trim().toLowerCase();
+      return driveIdFromLink(row.file_link) === fileId && (!box || box === me);
+    })
+    .map(function (row) {
+      return { source: String(row.source || ''), fields: { pdf_pages: value } };
+    });
+  if (!writeFilledFields(fills, true)) throw new Error('the row was not found in the sheet');
+  return { ok: true };
 }
 
 /**
@@ -570,6 +707,8 @@ if (typeof module !== 'undefined') {
     reviewDecisionChange: reviewDecisionChange,
     missingItemLines: missingItemLines,
     parseSuggestions: parseSuggestions,
+    packPageItems: packPageItems,
+    pdfPagesValue: pdfPagesValue,
     reviewAllDecided: reviewAllDecided,
     packUpdateBlocked: packUpdateBlocked,
     reviewPageHtml: reviewPageHtml

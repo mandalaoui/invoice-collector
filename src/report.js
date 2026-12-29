@@ -275,11 +275,16 @@ function excludedFromPack_(status) {
 }
 
 /**
- * A row dated in another month is left out. A row with no date stays in.
+ * A row belongs to the month its mail arrived in, so each mail is in one
+ * month's pack: a bill for October that came in November is in November's.
+ * With no mail date (rows of another mailbox saved before it was kept, and
+ * the answer key) the document's date decides, and a row with none stays in.
  * @return {boolean}
  */
 function rowInMonth_(row, month) {
   if (!month) return true;
+  var mail = canonicalDate_(row && row.mail_date);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(mail)) return mail.slice(0, 7) === month;
   var iso = canonicalDate_(row && row.doc_date);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return true;
   return iso.slice(0, 7) === month;
@@ -360,6 +365,7 @@ var RUN_REPORT_REASONS_ = {
   'VAT breakdown was not found': 'לא נמצא פירוט מע"מ',
   'VAT equals total': 'המע"מ שווה לסה"כ',
   'VAT is not the configured rate': 'המע"מ לא לפי השיעור',
+  'document date is not in this month or the one before': 'תאריך המסמך לא מהחודש הזה ולא מהקודם לו',
   'document type was not found': 'סוג המסמך לא זוהה',
   'low confidence': 'קריאה לא ודאית',
   'missing allocation number': 'חסר מספר הקצאה',
@@ -678,6 +684,66 @@ function driveIdFromLink(link) {
   return '';
 }
 
+/** A pdf_pages cell as page numbers, or null when every page is kept. Pure. */
+function parsePageList(value) {
+  var text = String(value == null ? '' : value).trim();
+  if (!/^\d+(\s*,\s*\d+)*$/.test(text)) return null;
+  var seen = {};
+  return text
+    .split(',')
+    .map(Number)
+    .filter(function (n) {
+      if (n < 1 || seen[n]) return false;
+      seen[n] = true;
+      return true;
+    })
+    .sort(function (a, b) {
+      return a - b;
+    });
+}
+
+/** The pages of a file with `count` pages that go into the merged PDF. Never none. Pure. */
+function pagesKept_(keep, count) {
+  var kept = (keep || []).filter(function (n) {
+    return n >= 1 && n <= count;
+  });
+  if (kept.length && kept.length < count) return kept;
+  return null;
+}
+
+/**
+ * Pages worth keeping by their text: those with an invoice word or an amount
+ * label, without a page that repeats an earlier one word for word. Only a
+ * suggestion: a person chooses. Pure.
+ * @param {string[]} texts one per page
+ * @param {number[]} withKeywords keywordPages(texts)
+ */
+function suggestedPages(texts, withKeywords) {
+  var seen = {};
+  return (withKeywords || []).filter(function (n) {
+    var flat = String(texts[n - 1] || '').replace(/\s+/g, '');
+    if (flat.length < 40) return true;
+    if (seen[flat]) return false;
+    seen[flat] = true;
+    return true;
+  });
+}
+
+/**
+ * How many pages a file has and which are suggested, from the note the last
+ * pack wrote (multipageNote), or null for one page or no note. Pure.
+ */
+function pagesFromNote(notes) {
+  var found = /^File .+ has (\d+) pages; pages to keep: (.*?); merged PDF pages (\d+)/m.exec(String(notes || ''));
+  if (!found || !(Number(found[1]) > 1)) return null;
+  var pages = Number(found[1]);
+  var start = Number(found[3]);
+  var local = (parsePageList(found[2]) || []).map(function (n) {
+    return n - start + 1;
+  });
+  return { pages: pages, suggested: pagesKept_(local, pages) || [] };
+}
+
 /**
  * Notice for one file inside the merged PDF. Page numbers are the merged PDF.
  * keepLocal null, or no keyword page, means check manually.
@@ -689,6 +755,13 @@ function multipageNote(file) {
   if (!(pages > 1)) return '';
   var start = Number(source.start);
   if (!isFinite(start) || start < 1) start = 1;
+  if (source.kept) {
+    // Page numbers of the file itself: the others are not in the merged PDF.
+    return (
+      'File ' + source.name + ' has ' + pages + ' pages; pages to keep: file pages ' + source.kept.join(', ') +
+      ' (chosen by a person); merged PDF pages ' + start + '-' + (start + source.kept.length - 1)
+    );
+  }
   var end = start + pages - 1;
   var range = start + '-' + end;
   var z = 'check manually';
@@ -728,10 +801,11 @@ function multipageNotes(files) {
       name: list[i].name,
       pages: pages,
       start: start,
-      keepLocal: list[i].keepLocal
+      keepLocal: list[i].keepLocal,
+      kept: list[i].kept
     });
     if (note) notes.push({ id: list[i].id || '', name: list[i].name || '', note: note });
-    start += pages > 0 ? pages : 0;
+    start += list[i].kept ? list[i].kept.length : pages > 0 ? pages : 0;
   }
   return notes;
 }
@@ -755,7 +829,7 @@ function selectMergeFiles(rows) {
     var id = driveIdFromLink(included[i].file_link);
     if (!id || seen[id]) continue;
     seen[id] = true;
-    files.push({ id: id, file_link: included[i].file_link });
+    files.push({ id: id, file_link: included[i].file_link, keep: parsePageList(included[i].pdf_pages) });
   }
   return files;
 }
@@ -1511,12 +1585,36 @@ function ensurePageRotate_(body, rotate) {
   return body.replace('<<', '<< /Rotate ' + rotate);
 }
 
+/** The objects the chosen pages use, so nothing of a page left out is in the merged file. */
+function objectsOfPages_(objects, all, chosen) {
+  var out = {};
+  var skip = {};
+  all.forEach(function (page) {
+    skip[page.id] = true;
+  });
+  var queue = chosen.map(function (page) {
+    skip[page.id] = false;
+    return page.id;
+  });
+  while (queue.length) {
+    var id = queue.pop();
+    if (out[id] || skip[id] || !objects[id]) continue;
+    out[id] = objects[id];
+    var cut = objects[id].indexOf('stream');
+    var refs = (cut === -1 ? objects[id] : objects[id].slice(0, cut)).match(/\d+\s+\d+\s+R/g) || [];
+    for (var r = 0; r < refs.length; r++) queue.push(parseInt(refs[r], 10));
+  }
+  return out;
+}
+
 /**
  * One PDF built by copying page objects. Input bytes are not modified.
  * @param {Array<Array<number>|Buffer>} pdfList
+ * @param {string[]=} names
+ * @param {Array<number[]|null>=} keeps per input, the pages to copy; null for all
  * @return {number[]}
  */
-function mergePdfBytes(pdfList, names) {
+function mergePdfBytes(pdfList, names, keeps) {
   var inputs = pdfList || [];
   if (!inputs.length) throw new Error('no pdfs to merge');
   var pages = [];
@@ -1537,6 +1635,14 @@ function mergePdfBytes(pdfList, names) {
         var id = Number(objectIds[k]);
         if (id === parsed.root || pageTreeIds[id]) continue;
         keep[id] = parsed.objects[id];
+      }
+      var kept = pagesKept_(keeps && keeps[i], found.length);
+      if (kept) {
+        var all = found;
+        found = kept.map(function (n) {
+          return all[n - 1];
+        });
+        keep = objectsOfPages_(keep, all, found);
       }
       copied.push({ keep: keep, pages: found, pageTreeIds: pageTreeIds });
       for (var p = 0; p < found.length; p++) pages.push(found[p]);
@@ -1631,7 +1737,7 @@ function pageSizeNotes(files) {
   var notes = [];
   var list = files || [];
   for (var i = 0; i < list.length; i++) {
-    var pages = Number(list[i].pages) || 0;
+    var pages = list[i].kept ? list[i].kept.length : Number(list[i].pages) || 0;
     var missing = Number(list[i].defaultBoxPages) || 0;
     if (missing > 0 && pages > 0) {
       var range = pages > 1 ? 'pages ' + start + '-' + (start + pages - 1) : 'page ' + start;
@@ -1863,6 +1969,7 @@ function createMergedInvoicePdf(rows, month, options) {
   try {
     var pdfs = [];
     var names = [];
+    var keeps = [];
     var spans = [];
     var i;
     for (i = 0; i < selected.length; i++) {
@@ -1882,8 +1989,12 @@ function createMergedInvoicePdf(rows, month, options) {
         pdfs.push(ready);
         var boxes = pdfPageBoxes(ready);
         var count = boxes.length;
+        var kept = pagesKept_(selected[i].keep, count);
+        keeps.push(kept);
         var defaultBoxPages = 0;
-        for (var b = 0; b < boxes.length; b++) if (boxes[b].boxFrom === 'default') defaultBoxPages++;
+        for (var b = 0; b < boxes.length; b++) {
+          if (boxes[b].boxFrom === 'default' && (!kept || kept.indexOf(b + 1) >= 0)) defaultBoxPages++;
+        }
         var texts = [];
         try {
           texts = extractPdfPageTexts(ready);
@@ -1895,7 +2006,8 @@ function createMergedInvoicePdf(rows, month, options) {
           name: original.getName(),
           pages: count,
           defaultBoxPages: defaultBoxPages,
-          keepLocal: texts.length === count ? keywordPages(texts, getConfig()) : null
+          kept: kept,
+          keepLocal: texts.length === count ? suggestedPages(texts, keywordPages(texts, getConfig())) : null
         });
       } catch (error) {
         throw new Error(original.getName() + ': ' + (error && error.message ? error.message : error));
@@ -1903,7 +2015,7 @@ function createMergedInvoicePdf(rows, month, options) {
     }
     var name = options && options.name ? String(options.name) : mergedPdfName(month);
     if (!pdfs.length) return { fileId: '', url: '', pages: 0, name: name, originals: before, notices: [] };
-    var merged = mergePdfBytes(pdfs, names);
+    var merged = mergePdfBytes(pdfs, names, keeps);
     var created = folder.createFile(Utilities.newBlob(toByteArray_(merged), 'application/pdf', name));
     var previous = folder.getFilesByName(name);
     while (previous.hasNext()) {
@@ -2022,6 +2134,10 @@ if (typeof module !== 'undefined') {
     reviewItemLines: reviewItemLines,
     reviewItemView: reviewItemView,
     severalInvoicesText: severalInvoicesText,
+    parsePageList: parsePageList,
+    suggestedPages: suggestedPages,
+    pagesFromNote: pagesFromNote,
+    pagesKept_: pagesKept_,
     canonicalDate_: canonicalDate_,
     writeComparisonGrid: writeComparisonGrid,
     ACCURACY_FIELDS: ACCURACY_FIELDS,

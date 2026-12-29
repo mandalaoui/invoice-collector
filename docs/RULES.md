@@ -33,6 +33,8 @@ Check longest match first.
 - With no date keyword, use the first date in the target month on any line (a line may hold several, e.g. a renewal date and a billing period).
 - Prefer near `תאריך`, `תאריך הפקה`, `Date`, `Invoice date`. Must fall in or near the target month.
 - On a line with several dates, take the date right after the label (`Renews on Dec 02 … Invoice date Nov 02` → Nov 02).
+- The month a document belongs to is the month its **mail arrived** (`mail_date`), so each mail is in one month's pack: a bill dated 31/10 that came on 02/11 is in November. With no mail date, the document's date decides.
+- A document dated neither in the month nor in the one before → REVIEW.
 
 ## Document number
 - Near `מס' חשבונית`, `חשבונית מס מספר`, `מספר מסמך`, `מס' מסמך`, `קבלה מספר`, `Invoice #`, `Invoice No`, `Invoice reference`, `Invoice number`, `Receipt number`, `הצעת מחיר`, `מספר`, `Quote`.
@@ -71,7 +73,7 @@ Check longest match first.
 - Image links and a bare `/download` page are not invoice links.
 
 ## Confidence (simple scoring)
-+0.25 total found, +0.2 date in month, +0.15 doc_number, +0.15 vendor_id, +0.15 VAT check passes, +0.1 known vendor.
++0.25 total found, +0.2 date in month or the one before, +0.15 doc_number, +0.15 vendor_id, +0.15 VAT check passes, +0.1 known vendor.
 < 0.7 → REVIEW.
 
 ## Vendor-specific rules

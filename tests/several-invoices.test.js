@@ -6,6 +6,8 @@ const report = require('../src/report.js');
 
 global.reviewItemView = report.reviewItemView;
 global.severalInvoicesText = report.severalInvoicesText;
+global.pagesFromNote = report.pagesFromNote;
+global.parsePageList = report.parsePageList;
 global.canonicalDate_ = report.canonicalDate_;
 global.driveIdFromLink = report.driveIdFromLink;
 global.messageIdFromSource = require('../src/sheet.js').messageIdFromSource;
