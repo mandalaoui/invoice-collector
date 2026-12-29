@@ -108,22 +108,13 @@ function fieldGapReason_(field, text, now, settings, words) {
   return { why: 'not in text', lines: [] };
 }
 
-/** The part of the file's text this row was read from ("#p2-3"), or all of it. */
-function fieldGapsRowText_(row, text, settings) {
-  var range = sourcePages_(row.source).replace('#p', '');
-  if (!range) return text;
-  var docs = splitDocuments(text, settings);
-  for (var i = 0; i < docs.length; i++) if (docs[i].range === range) return docs[i].text;
-  return text;
-}
-
 /**
  * The empty fields of one row and the reason of each. Pure.
  * @return {Array<{field: string, why: string, lines: Array<string>}>}
  */
-function rowFieldGaps(row, text, settings) {
+function rowFieldGaps_(row, text, settings) {
   var words = fieldGapsWords_(settings);
-  var part = fieldGapsRowText_(row, text || '', settings);
+  var part = documentTextOf_(row.source, text || '', settings) || text || '';
   var now = extractInvoice(part, settings, {});
   var gaps = [];
   for (var i = 0; i < FIELD_GAPS_FIELDS_.length; i++) {
@@ -153,7 +144,7 @@ function testFieldGaps() {
     Logger.log('testFieldGaps step 1: made-up rows');
     var config = getConfig();
     var sample = 'חנות לדוגמה\nחשבונית מס\nתאריך\nדנה כהן 0521234567\nמחיר סופי 1,234.50\nתודה שקניתם אצלנו ונתראה שוב בקרוב';
-    var made = rowFieldGaps({ source: 'dev#0', file_link: 'x', vendor_name: 'x', doc_type: 'tax_invoice', doc_number: '1', vat_amount: 1 }, sample, config);
+    var made = rowFieldGaps_({ source: 'dev#0', file_link: 'x', vendor_name: 'x', doc_type: 'tax_invoice', doc_number: '1', vat_amount: 1 }, sample, config);
     var said = made.map(function (gap) { return gap.field + ': ' + gap.why; }).join('; ');
     fieldGapsCheck_(results, 'an empty date and total are explained', said === 'doc_date: label, no value; total: value, no label', said);
     var shown = JSON.stringify(made);
@@ -171,6 +162,8 @@ function testFieldGaps() {
     var noTotal = 0;
     var turned = 0;
     var unread = 0;
+    var boxes = {};
+    var me = currentMailbox_();
     for (var i = 0; i < all.length; i++) {
       var row = all[i];
       var status = String(row.status || '').trim();
@@ -184,13 +177,13 @@ function testFieldGaps() {
       }
       var id = driveIdFromLink(row.file_link);
       var cached = id ? readOcrCache_(id) : null;
-      var gaps = rowFieldGaps(row, cached && cached.text ? inLogicalOrder_(cached.text) : '', settings);
+      var gaps = rowFieldGaps_(row, cached && cached.text ? inLogicalOrder_(cached.text) : '', settings);
       var turn = 'no file';
       if (id) {
         try {
           turn = fieldGapsTurn_(DriveApp.getFileById(id));
         } catch (error) {
-          turn = 'pages not read';
+          turn = 'pages not read (' + String(error && error.message ? error.message : error).replace(/[^A-Za-z .]/g, '9').slice(0, 60) + ')';
           unread++;
         }
       }
@@ -198,7 +191,9 @@ function testFieldGaps() {
       if (isTurned) turned++;
       if (!gaps.length) complete++;
       if (!gaps.length && !isTurned) continue;
-      Logger.log('row %s | %s%s | %s | text %s | %s', i + 2, status, reviewManualStatus_(reviewAutoStatus_(row.auto_status)) && status === 'OK' ? ' by hand' : '',
+      var box = String(row.mailbox || '');
+      if (!boxes[box]) boxes[box] = 'box' + (Object.keys(boxes).length + 1);
+      Logger.log('row %s %s%s | %s%s | %s | text %s | %s', i + 2, boxes[box], box === me ? ' (mine)' : '', status, reviewManualStatus_(reviewAutoStatus_(row.auto_status)) && status === 'OK' ? ' by hand' : '',
         turn, cached && cached.text ? cached.text.length : 0, gaps.map(function (gap) { return gap.field + ': ' + gap.why; }).join('; ') || 'no empty field');
       gaps.forEach(function (gap) {
         var key = gap.field + ' | ' + gap.why;

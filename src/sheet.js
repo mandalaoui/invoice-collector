@@ -350,7 +350,8 @@ function planInvoiceRows(existing, incoming, version) {
 var SHEET_DATE_FORMAT = 'yyyy-mm-dd';
 
 /**
- * One calendar date for DD/MM/YYYY and YYYY-MM-DD. Blank stays blank.
+ * One calendar date for DD/MM/YYYY (also with . or -, and a 2-digit year)
+ * and YYYY-MM-DD. Blank stays blank.
  * @return {Date|string}
  */
 function sheetDateValue(value) {
@@ -366,13 +367,14 @@ function sheetDateValue(value) {
   } else {
     var text = String(value).trim();
     var iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-    var dmy = text.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/);
+    var dmy = text.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4}|\d{2})(?!\d)/);
     if (iso) {
       year = Number(iso[1]);
       month = Number(iso[2]);
       day = Number(iso[3]);
     } else if (dmy) {
-      year = Number(dmy[3]);
+      // 03-11-26 is how many invoices print it; a short year is 20xx.
+      year = Number(dmy[3]) + (dmy[3].length === 2 ? 2000 : 0);
       month = Number(dmy[2]);
       day = Number(dmy[1]);
     } else {
@@ -508,6 +510,35 @@ function writeInvoiceClassification(changes) {
   return written;
 }
 
+/**
+ * Writes fields found for empty cells (fillEmptyFields), one row at a time by
+ * source. A cell that is no longer empty is left alone.
+ * @param {Array<{source: string, fields: Object}>} fills
+ * @return {number} cells written
+ */
+function writeFilledFields(fills) {
+  var bySource = {};
+  var list = fills || [];
+  var i;
+  for (i = 0; i < list.length; i++) if (list[i] && list[i].source) bySource[String(list[i].source)] = list[i].fields;
+  if (!Object.keys(bySource).length) return 0;
+  var sheet = invoiceSheet_();
+  var values = sheet.getDataRange().getValues();
+  var sourceCol = INVOICE_HEADERS.indexOf('source');
+  var written = 0;
+  for (var r = 1; r < values.length; r++) {
+    var fields = bySource[String(values[r][sourceCol] || '')];
+    if (!fields) continue;
+    var cells = buildInvoiceRow(fields);
+    for (var c = 0; c < INVOICE_HEADERS.length; c++) {
+      if (cells[c] === '' || (values[r][c] !== '' && values[r][c] != null)) continue;
+      sheet.getRange(r + 1, c + 1).setNumberFormat(invoiceNumberFormat(INVOICE_HEADERS[c])).setValue(cells[c]);
+      written++;
+    }
+  }
+  return written;
+}
+
 function readInvoiceRows() {
   var sheet = invoiceSheet_();
   var values = sheet.getDataRange().getValues();
@@ -586,6 +617,7 @@ function appendInvoiceRows(rows) {
 if (typeof module !== 'undefined') {
   module.exports = {
     writeInvoiceClassification: writeInvoiceClassification,
+    writeFilledFields: writeFilledFields,
     COLLECT_CURSOR_PROPERTY: COLLECT_CURSOR_PROPERTY,
     RUN_TIME_BUDGET_MS: RUN_TIME_BUDGET_MS,
     normalizeBatchSize: normalizeBatchSize,

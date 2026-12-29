@@ -18,6 +18,7 @@ function run(rows, texts) {
   const settings = box.getConfig([]);
   settings.month = '2026-11';
   box.getConfig = () => settings;
+  box.currentMailbox_ = () => 'me@secret.example';
   box.todayYmd_ = () => '2026-12-29';
   box.readInvoiceRows = () => rows;
   box.readOcrCache_ = (id) => (texts[id] ? { text: texts[id] } : null);
@@ -40,7 +41,7 @@ test('each empty field gets its reason, totals of 0 are counted, and nothing pri
     { ...base, source: 'e#0', status: 'NOT_INVOICE', total: '', file_link: link(id(5)) }
   ], { [id(1)]: text, [id(4)]: text });
   const all = log.join('\n');
-  assert.match(all, /row 2 \| OK by hand .*total: value, no label/);
+  assert.match(all, /row 2 box1 \| OK by hand .*total: value, no label/);
   assert.match(all, /row 3 .*doc_number: no text/);
   assert.match(all, /row 4 .*total: no file/);
   assert.doesNotMatch(all, /row [56] /);

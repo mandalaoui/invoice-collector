@@ -31,8 +31,8 @@ function canonicalDate_(value) {
   var text = String(value).trim();
   var iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (iso) return iso[1] + '-' + pad2Report_(iso[2]) + '-' + pad2Report_(iso[3]);
-  var dmy = text.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/);
-  if (dmy) return dmy[3] + '-' + pad2Report_(dmy[2]) + '-' + pad2Report_(dmy[1]);
+  var dmy = text.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4}|\d{2})(?!\d)/);
+  if (dmy) return (dmy[3].length === 2 ? '20' : '') + dmy[3] + '-' + pad2Report_(dmy[2]) + '-' + pad2Report_(dmy[1]);
   return text;
 }
 
@@ -1281,8 +1281,88 @@ function expandObjStm_(objects, id) {
   }
 }
 
+/**
+ * A PDF's objects. When its index (xref) is wrong, as viewers do, the file is
+ * read from its objects themselves instead of being refused: a refused file
+ * goes through Google's conversion, which can spoil or turn its pages.
+ */
 function parsePdf_(bytes) {
   var text = bytesToLatin1_(bytes);
+  try {
+    var parsed = parsePdfByIndex_(text);
+    collectPdfPages_(parsed.objects, catalogPagesId_(parsed), '', [], {});
+    return parsed;
+  } catch (error) {
+    if (/encrypted/.test(String(error && error.message))) throw error;
+    var recovered = null;
+    try {
+      recovered = parsePdfByScan_(text);
+      collectPdfPages_(recovered.objects, catalogPagesId_(recovered), '', [], {});
+    } catch (ignore) {
+      throw error;
+    }
+    return recovered;
+  }
+}
+
+/** Every "N G obj" in file order; a later copy of an object wins. */
+function parsePdfByScan_(text) {
+  if (/\/Encrypt\s*(\d+\s+\d+\s+R|<<)/.test(text)) throw new Error('encrypted pdfs are not merged');
+  var objects = {};
+  var root = 0;
+  var start = /(?:^|[^\d])(\d+)\s+\d+\s+obj(?![A-Za-z])/g;
+  var found;
+  while ((found = start.exec(text))) {
+    var id = Number(found[1]);
+    var bodyAt = start.lastIndex;
+    var streamAt = text.indexOf('stream', bodyAt);
+    var endAt = text.indexOf('endobj', bodyAt);
+    var body;
+    if (streamAt >= 0 && (endAt < 0 || streamAt < endAt)) {
+      var dataAt = streamAt + 'stream'.length;
+      if (text.charCodeAt(dataAt) === 13) dataAt++;
+      if (text.charCodeAt(dataAt) === 10) dataAt++;
+      var dict = text.slice(bodyAt, streamAt);
+      var said = dict.match(/\/Length\s+(\d+)(?!\d)(?!\s+\d+\s+R)/);
+      var dataEnd = said ? dataAt + Number(said[1]) : -1;
+      if (dataEnd < 0 || !/^\s*endstream/.test(text.slice(dataEnd, dataEnd + 30))) {
+        dataEnd = text.indexOf('endstream', dataAt);
+        if (dataEnd < 0) throw new Error('pdf stream did not end');
+        if (text.charCodeAt(dataEnd - 1) === 10) dataEnd--;
+        if (text.charCodeAt(dataEnd - 1) === 13) dataEnd--;
+        if (dataEnd < dataAt) dataEnd = dataAt;
+      }
+      dict = /\/Length(?![A-Za-z0-9])/.test(dict)
+        ? dict.replace(/\/Length\s+\d+(\s+\d+\s+R)?/, '/Length ' + (dataEnd - dataAt))
+        : dict.replace('<<', '<< /Length ' + (dataEnd - dataAt));
+      body = dict + 'stream\n' + text.slice(dataAt, dataEnd) + '\nendstream';
+      start.lastIndex = dataEnd;
+    } else {
+      if (endAt < 0) throw new Error('pdf object did not end');
+      body = text.slice(bodyAt, endAt).trim();
+      start.lastIndex = endAt;
+    }
+    var kind = dictHead_(body);
+    if (pdfType_(kind, 'XRef')) continue;
+    if (pdfType_(kind, 'ObjStm')) {
+      var held = {};
+      held[id] = body;
+      expandObjStm_(held, id);
+      delete held[id];
+      Object.keys(held).forEach(function (inner) {
+        objects[inner] = held[inner];
+        if (pdfType_(dictHead_(held[inner]), 'Catalog')) root = Number(inner);
+      });
+      continue;
+    }
+    objects[id] = body;
+    if (pdfType_(kind, 'Catalog')) root = id;
+  }
+  if (!root) throw new Error('pdf catalog is missing');
+  return { objects: objects, root: root };
+}
+
+function parsePdfByIndex_(text) {
   var marker = text.lastIndexOf('startxref');
   if (marker < 0) throw new Error('pdf has no startxref');
   var offsetMatch = text.slice(marker + 9).match(/\d+/);
@@ -1357,6 +1437,8 @@ function collectPdfPages_(objects, pagesId, inheritedBox, found, pageTreeIds) {
     rotate: pdfRotateText_(objects, dict) || from.rotate
   };
   var kids = refsInArray_(dict, 'Kids');
+  // The list itself can be another object: /Kids 5 0 R.
+  if (kids.length === 1 && /^\s*\[/.test(objects[kids[0]] || '')) kids = refsInArray_('/Kids ' + objects[kids[0]].trim(), 'Kids');
   for (var i = 0; i < kids.length; i++) {
     var child = objects[kids[i]];
     if (!child) throw new Error('pdf page ' + kids[i] + ' is missing');
@@ -1374,7 +1456,8 @@ function rewritePdfRefs_(body, map, pageTreeIds, newPagesId) {
   head = head.replace(/(\d+)\s+(\d+)\s+R/g, function (all, num, gen) {
     var id = Number(num);
     if (pageTreeIds[id]) return newPagesId + ' ' + gen + ' R';
-    if (!map[id]) throw new Error('pdf references object ' + id + ' which was not copied');
+    // The PDF standard reads a reference to an object that is not there as null.
+    if (!map[id]) return 'null';
     return map[id] + ' ' + gen + ' R';
   });
   return head + rest;

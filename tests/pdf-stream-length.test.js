@@ -51,7 +51,10 @@ test('a stream with no endstream before endobj still merges, and the copy gets e
   assert.ok(text.includes(DRAW + '\nendstream'));
 });
 
-test('a stream whose length is plainly wrong is still refused', () => {
+test('a stream whose length is plainly wrong is read up to its endstream', () => {
   const pdf = onePage('<< /Length 3 >>\nstream\n' + DRAW + '\nendstream');
-  assert.throws(() => report.mergePdfBytes([pdf], ['bad.pdf']), /stream did not end/);
+  const merged = Buffer.from(report.mergePdfBytes([pdf], ['bad.pdf'])).toString('latin1');
+  assert.equal(report.pdfPageCount(Buffer.from(merged, 'latin1')), 1);
+  const [, said, data] = /\/Length (\d+)[^>]*>>\s*stream\n([\s\S]*?)\nendstream/.exec(merged);
+  assert.equal(Number(said), data.length);
 });

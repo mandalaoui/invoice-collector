@@ -1069,7 +1069,8 @@ function publishMonth_(config, month, collected, mailboxes) {
 }
 
 /**
- * Sorts the pack's rows again when the status rules changed (CLASSIFY_VERSION),
+ * Fills the pack's empty fields from the saved text, then sorts its rows
+ * again when the status rules changed (CLASSIFY_VERSION),
  * from the OCR cache: no Gmail, no new OCR. A status a person changed stays.
  * @return {{changed: number, manual: number, skipped: number}}
  */
@@ -1078,17 +1079,24 @@ function reclassifyPack_(config, month, mailboxes) {
   var inPack = {};
   var pack = rowsForPack(rowsForMonth(all, month), mailboxes || []);
   for (var i = 0; i < pack.length; i++) inPack[String(pack[i].source || '')] = true;
-  var result = reclassifyRows(
-    all,
-    clientExtractConfig_(config, month),
-    function (row) {
-      var cached = readOcrCache_(driveIdFromLink(row.file_link));
-      return cached && cached.text ? inLogicalOrder_(cached.text) : null;
-    },
-    function (row) {
-      return !!inPack[String(row.source || '')];
+  var settings = clientExtractConfig_(config, month);
+  var texts = {};
+  function textOf(row) {
+    var id = driveIdFromLink(row.file_link);
+    if (!Object.prototype.hasOwnProperty.call(texts, id)) {
+      var cached = readOcrCache_(id);
+      texts[id] = cached && cached.text ? inLogicalOrder_(cached.text) : null;
     }
-  );
+    return texts[id];
+  }
+  function wanted(row) {
+    return !!inPack[String(row.source || '')];
+  }
+  // First the empty fields today's rules can read, so the sort sees them.
+  var filled = writeFilledFields(fillEmptyFields(all, settings, textOf, wanted));
+  if (filled) all = readInvoiceRows();
+  Logger.log('Filled %s empty cells from the saved text', filled);
+  var result = reclassifyRows(all, settings, textOf, wanted);
   var changed = result.changes.filter(function (c) {
     return c.status !== c.before;
   }).length;

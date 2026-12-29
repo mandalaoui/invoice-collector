@@ -6,7 +6,7 @@
  * stored rows again from the OCR cache, in one short run.
  */
 var EXTRACT_VERSION = '12';
-var CLASSIFY_VERSION = '1';
+var CLASSIFY_VERSION = '2';
 
 /**
  * Pure extraction. Text in, fields and confidence out.
@@ -185,6 +185,8 @@ function normalizeExtractText(text) {
     .replace(/[\u200e\u200f\u202a-\u202e]/g, '')
     .replace(/[״”“]/g, '"')
     .replace(/[׳‘’]/g, "'")
+    // בע''מ and סה''כ, written with two single marks.
+    .replace(/([\u05d0-\u05ea])''(?=[\u05d0-\u05ea])/g, '$1"')
     .replace(/מס'/g, 'מספר')
     .replace(/[ \t]+/g, ' ')
     .replace(/[ ]*\n[ ]*/g, '\n')
@@ -676,7 +678,7 @@ function findDocNumberHit_(lines, config, docType) {
     var own = numberAfterLabel_(lines, ['Receipt number', 'Receipt #', 'מספר קבלה', 'קבלה מספר'], collectIdNumbers_(lines, config));
     if (own) return own;
   }
-  var near = docNumberNearTitle_(lines, config);
+  var near = docNumberNearTitle_(lines, config) || numberOnTitle_(lines, collectIdNumbers_([], config));
   if (near) return near;
   var keywords = (config.keywords_doc_number || []).slice();
   keywords.push('קבלה מספר');
@@ -729,6 +731,22 @@ function findDocNumberHit_(lines, config, docType) {
 
 function findDocNumber_(lines, config) {
   return findDocNumberHit_(lines, config).value;
+}
+
+/**
+ * The number on the title itself: "חשבונית מס 20417 מקור", "חשבונית מס/קבלה
+ * מספר 552", and a line whose words came in reverse order, "26/000417:
+ * מספר מס חשבונית".
+ */
+function numberOnTitle_(lines, ids) {
+  var forward = /^(?:סיכום\s+)?(?:חשבונית\s+(?:מס\s*\/?\s*קבלה|מס|זיכוי)\s*(?:מספר)?|קבלה\s+מספר)\s*[:#.]?\s*(\d{2,4}\/\d{3,8}|\d{3,8})(?![\d.,\/-])/;
+  var backward = /(?:^|[^\d.,\/-])(\d{2,4}\/\d{3,8}|\d{3,8})\s*:?\s*מספר\s+(?:קבלה\s*\/?\s*)?מס\s+חשבונית/;
+  for (var i = 0; i < lines.length; i++) {
+    var found = forward.exec(lines[i]) || backward.exec(lines[i]);
+    // 11/2026 on a title is the month it is for.
+    if (found && ids.indexOf(found[1]) < 0 && !/^\d{2}\/20\d{2}$/.test(found[1])) return { value: found[1], keyword: 'title', line: lines[i] };
+  }
+  return null;
 }
 
 /** INV-1001 / REC-2001, including RTL-reversed -2001REC and -1001INV, next to the title. */
@@ -1333,6 +1351,7 @@ function explainInvoice(text, config, context) {
       total = triple.total;
     }
   }
+  if (total.value == null && hasInvoiceTitle_(text, settings)) total = looseTotalHit_(lines);
   var docType = findDocTypeHit_(text, settings);
   var docNumber = findDocNumberHit_(lines, settings, docType.value);
   var docDate = findDateHit_(lines, settings);
@@ -1379,6 +1398,77 @@ function explainInvoice(text, config, context) {
       evidenceRow_('confidence', { value: fields.confidence, keyword: '', line: '' })
     ]
   };
+}
+
+/**
+ * When no total label was found, on a document titled as an invoice: an
+ * amount written with agorot on a line that says לתשלום or סכום כולל, in any
+ * order. Only when every such line gives the same amount.
+ */
+function looseTotalHit_(lines) {
+  var hit = emptyHit_();
+  for (var i = 0; i < lines.length; i++) {
+    if (!/לתשלום|סכום כולל/.test(lines[i]) || /לפני|ללא|יתרה|קודם/.test(lines[i])) continue;
+    var money = stripDates_(lines[i]).match(/\d{1,3}(?:,\d{3})+\.\d{2}(?!\d)|\d+\.\d{2}(?!\d)/g) || [];
+    if (!money.length) continue;
+    var value = Number(money[0].replace(/,/g, ''));
+    if (money.length > 1 || (hit.value != null && hit.value !== value)) return emptyHit_();
+    hit = { value: value, keyword: 'לתשלום', line: lines[i] };
+  }
+  return hit;
+}
+
+var FILL_FIELDS_ = ['vendor_id', 'doc_type', 'doc_number', 'doc_date', 'allocation_number'];
+
+/**
+ * Empty fields that today's rules can read from the saved text. A cell that
+ * holds something is never replaced, and the status is not touched here, so
+ * what a person decided or typed stays. Amounts are filled only when they
+ * agree with a total already on the row; a date only inside the month, so no
+ * row leaves the pack by itself. Pure.
+ * @param {Array<Object>} rows
+ * @param {Object} settings with the month
+ * @param {function(Object): (string|null)} textOf
+ * @param {function(Object): boolean} wanted
+ * @return {Array<{source: string, fields: Object}>}
+ */
+function fillEmptyFields(rows, settings, textOf, wanted) {
+  var fills = [];
+  function empty(value) {
+    return value == null || String(value).trim() === '';
+  }
+  (rows || []).forEach(function (row) {
+    if (!wanted(row) || /^(NOT_INVOICE|DUPLICATE)$/.test(String(row.status || '').trim())) return;
+    var needs = FILL_FIELDS_.concat(['total', 'vat_amount']).some(function (field) { return empty(row[field]); });
+    var text = needs && row.file_link ? textOf(row) : null;
+    if (!text) return;
+    var part = documentTextOf_(row.source, text, settings);
+    if (part == null) return;
+    var now = extractInvoice(part, settings, {});
+    var fields = {};
+    FILL_FIELDS_.forEach(function (field) {
+      if (!empty(row[field]) || empty(now[field])) return;
+      if (field === 'doc_date' && !inCollectMonth_(now[field], settings.month)) return;
+      fields[field] = now[field];
+    });
+    if (now.total != null && (empty(row.total) || moneyClose_(Number(row.total), now.total, settings.amount_tolerance))) {
+      ['total', 'amount_before_vat', 'vat_amount'].forEach(function (field) {
+        if (empty(row[field]) && now[field] != null) fields[field] = now[field];
+      });
+      if (fields.total != null && empty(row.currency) && now.currency) fields.currency = now.currency;
+    }
+    if (Object.keys(fields).length) fills.push({ source: String(row.source || ''), fields: fields });
+  });
+  return fills;
+}
+
+/** The part of a file's text a row was read from ("#p2-3"); null when that part is not found. */
+function documentTextOf_(source, text, settings) {
+  var range = sourcePages_(source).replace('#p', '');
+  if (!range) return text;
+  var docs = splitDocuments(text, settings);
+  for (var i = 0; i < docs.length; i++) if (docs[i].range === range) return docs[i].text;
+  return null;
 }
 
 function extractInvoice(text, config, context) {
@@ -1752,6 +1842,10 @@ function notInvoiceNotice(text, fields, config, source) {
     if (!hasTotal && !number) {
       return { status: 'NOT_INVOICE', notes: 'not an invoice: an invoice word, but no total and no document number' };
     }
+    // A contract or a specification mentions invoices and numbers its pages.
+    if (flat.length > LONG_DOCUMENT_CHARS && (!hasTotal || !doc.doc_date)) {
+      return { status: 'NOT_INVOICE', notes: 'not an invoice: long document without both a total and a date' };
+    }
     return null;
   }
   if (flat.length > LONG_DOCUMENT_CHARS) {
@@ -1874,6 +1968,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     CLASSIFY_VERSION: CLASSIFY_VERSION,
     reclassifyRows: reclassifyRows,
+    fillEmptyFields: fillEmptyFields,
     autoStatusValue: autoStatusValue,
     withoutClassifyNotes_: withoutClassifyNotes_,
     rowSourceKind_: rowSourceKind_,
